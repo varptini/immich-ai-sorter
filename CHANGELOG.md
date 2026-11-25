@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.2
+- **Configuración predeterminada para OpenRouter y `deepseek/deepseek-v4.1-flash` (`internal/vision`, `.env.example`, `README.md`)**:
+  - *Problema / Necesidad:* Con modelos híbridos de razonamiento como `deepseek/deepseek-v4.1-flash` (que soporta entrada de imagen en OpenRouter), los tokens de pensamiento comparten el presupuesto de `max_tokens`, por lo que un límite de 400 puede truncar la respuesta dejando `content` vacío.
+  - *Solución:* Se amplió `max_tokens` a `2048`, se detecta explícitamente `finish_reason=length` cuando `content` llega vacío, y se preconfiguraron `.env.example` y `README.md` con `AI_BASE_URL=https://openrouter.ai/api/v1` y `AI_MODEL=deepseek/deepseek-v4.1-flash`.
+
 ## 0.1.1
 
 Correcciones tras auditoría de código y seguridad:

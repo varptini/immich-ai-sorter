@@ -78,7 +78,7 @@ func TestClassify(t *testing.T) {
 	if err != nil || res.Category != "document" || res.Confidence != 0.95 || res.Reason != "receipt" {
 		t.Fatalf("%v %+v", err, res)
 	}
-	if auth != "" || req["temperature"] != 0.0 || req["max_tokens"] != 400.0 || req["response_format"] == nil {
+	if auth != "" || req["temperature"] != 0.0 || req["max_tokens"] != 2048.0 || req["response_format"] == nil {
 		t.Fatalf("auth=%q req=%v", auth, req)
 	}
 	if !strings.Contains(fmt.Sprint(req["messages"]), "data:image/jpeg;base64,") {
@@ -113,6 +113,17 @@ func TestClassifyErrorsAndResponseFormatFallback(t *testing.T) {
 		_, err := New(srv.URL, "k", "m", time.Second).Classify(context.Background(), []byte("img"), "image/jpeg")
 		if err == nil || !strings.Contains(err.Error(), "unexpected response") {
 			t.Fatalf("expected empty choices error, got %v", err)
+		}
+	})
+
+	t.Run("truncated empty content", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			fmt.Fprint(w, `{"choices":[{"finish_reason":"length","message":{"content":""}}]}`)
+		}))
+		defer srv.Close()
+		_, err := New(srv.URL, "k", "m", time.Second).Classify(context.Background(), []byte("img"), "image/jpeg")
+		if err == nil || !strings.Contains(err.Error(), "finish_reason=length") {
+			t.Fatalf("expected finish_reason=length error, got %v", err)
 		}
 	})
 

@@ -20,7 +20,7 @@ Servicio en Go que revisa tus fotos de Immich vía API, las clasifica con un mod
 ## Inicio rápido
 
 ```sh
-cp .env.example .env   # edita IMMICH_API_KEY, AI_*; deja DRY_RUN=true al principio
+cp .env.example .env   # ya viene preconfigurado para OpenRouter (deepseek/deepseek-v4.1-flash); agrega IMMICH_API_KEY y AI_API_KEY, deja DRY_RUN=true al principio
 docker compose up -d --build
 docker compose logs -f
 ```

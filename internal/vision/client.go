@@ -73,7 +73,8 @@ func (c *Client) Classify(ctx context.Context, img []byte, mime string) (Result,
 	}
 	var out struct {
 		Choices []struct {
-			Message struct {
+			FinishReason string `json:"finish_reason"`
+			Message      struct {
 				Content string `json:"content"`
 			} `json:"message"`
 		} `json:"choices"`
@@ -81,12 +82,16 @@ func (c *Client) Classify(ctx context.Context, img []byte, mime string) (Result,
 	if err := json.Unmarshal(raw, &out); err != nil || len(out.Choices) == 0 {
 		return Result{}, fmt.Errorf("vision: unexpected response: %.200s", raw)
 	}
+	if strings.TrimSpace(out.Choices[0].Message.Content) == "" && out.Choices[0].FinishReason == "length" {
+		return Result{}, errors.New("vision: empty content (finish_reason=length)")
+	}
 	return parse(out.Choices[0].Message.Content)
 }
 
 func (c *Client) call(ctx context.Context, img []byte, mime string, responseFormat bool) (int, []byte, error) {
 	payload := map[string]any{
-		"model": c.model, "temperature": 0, "max_tokens": 400,
+		// 2048 leaves headroom for hybrid reasoning models whose thinking tokens share max_tokens.
+		"model": c.model, "temperature": 0, "max_tokens": 2048,
 		"messages": []any{map[string]any{"role": "user", "content": []any{
 			map[string]string{"type": "text", "text": prompt},
 			// no "detail" key: some compatible servers reject unknown image_url fields
