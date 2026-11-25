@@ -1,0 +1,106 @@
+package config
+
+import (
+	"slices"
+	"testing"
+	"time"
+)
+
+func env(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
+
+var base = map[string]string{"IMMICH_URL": "http://i", "IMMICH_API_KEY": "k", "AI_BASE_URL": "http://a/v1", "AI_MODEL": "m"}
+
+func with(overrides map[string]string) map[string]string {
+	m := make(map[string]string, len(base)+len(overrides))
+	for k, v := range base {
+		m[k] = v
+	}
+	for k, v := range overrides {
+		m[k] = v
+	}
+	return m
+}
+
+func TestDefaults(t *testing.T) {
+	c, err := Load(env(base))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantCats := []string{"meme", "screenshot", "trash", "document"}
+	if c.ImmichURL != "http://i" || c.ImmichAPIKey != "k" || c.AIBaseURL != "http://a/v1" || c.AIAPIKey != "" ||
+		c.AIModel != "m" || c.AITimeout != 45*time.Second || c.AlbumPrefix != "IA - " ||
+		!slices.Equal(c.SortCategories, wantCats) || c.ArchiveDetected || c.ConfidenceThreshold != 0.85 ||
+		c.ImageSize != "preview" || c.Workers != 3 || c.PageSize != 250 || c.ScanInterval != 15*time.Minute ||
+		!c.FullOnStart || c.DryRun || c.DataDir != "/data" {
+		t.Fatalf("bad defaults: %+v", c)
+	}
+}
+
+func TestOverrides(t *testing.T) {
+	m := with(map[string]string{
+		"AI_API_KEY":           "sk-test",
+		"AI_TIMEOUT":           "10s",
+		"ALBUM_PREFIX":         "  AI: ",
+		"SORT_CATEGORIES":      "meme,meme,document",
+		"ARCHIVE_DETECTED":     "true",
+		"CONFIDENCE_THRESHOLD": "0",
+		"IMMICH_IMAGE_SIZE":    "thumbnail",
+		"WORKERS":              "1",
+		"PAGE_SIZE":            "1000",
+		"SCAN_INTERVAL":        "0",
+		"SCAN_FULL_ON_START":   "false",
+		"DRY_RUN":              "true",
+		"DATA_DIR":             "/tmp/sorter",
+	})
+	c, err := Load(env(m))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.AIAPIKey != "sk-test" || c.AITimeout != 10*time.Second || c.AlbumPrefix != "  AI: " ||
+		!slices.Equal(c.SortCategories, []string{"meme", "document"}) || !c.ArchiveDetected ||
+		c.ConfidenceThreshold != 0 || c.ImageSize != "thumbnail" || c.Workers != 1 || c.PageSize != 1000 ||
+		c.ScanInterval != 0 || c.FullOnStart || !c.DryRun || c.DataDir != "/tmp/sorter" {
+		t.Fatalf("bad overrides: %+v", c)
+	}
+	// Boundary values on the other end.
+	c2, err := Load(env(with(map[string]string{"CONFIDENCE_THRESHOLD": "1", "PAGE_SIZE": "1"})))
+	if err != nil || c2.ConfidenceThreshold != 1 || c2.PageSize != 1 {
+		t.Fatalf("boundary override failed: err=%v cfg=%+v", err, c2)
+	}
+}
+
+func TestInvalid(t *testing.T) {
+	if _, err := Load(env(nil)); err == nil {
+		t.Fatal("expected missing required vars error")
+	}
+	cases := []struct{ k, v string }{
+		{"SORT_CATEGORIES", "meme,keep"},
+		{"SORT_CATEGORIES", ","},
+		{"SORT_CATEGORIES", "meme,"},
+		{"SORT_CATEGORIES", `""`},
+		{"PAGE_SIZE", "0"},
+		{"PAGE_SIZE", "1001"},
+		{"PAGE_SIZE", "5000"},
+		{"WORKERS", "0"},
+		{"IMMICH_IMAGE_SIZE", "full"},
+		{"CONFIDENCE_THRESHOLD", "NaN"},
+		{"CONFIDENCE_THRESHOLD", "Inf"},
+		{"CONFIDENCE_THRESHOLD", "+Inf"},
+		{"CONFIDENCE_THRESHOLD", "-Inf"},
+		{"CONFIDENCE_THRESHOLD", "-0.1"},
+		{"CONFIDENCE_THRESHOLD", "2"},
+		{"AI_TIMEOUT", "0"},
+		{"AI_TIMEOUT", "-1s"},
+		{"AI_TIMEOUT", "bad"},
+		{"SCAN_INTERVAL", "-1s"},
+		{"SCAN_INTERVAL", "abc"},
+		{"ARCHIVE_DETECTED", "maybe"},
+		{"SCAN_FULL_ON_START", "nope"},
+		{"DRY_RUN", "2"},
+	}
+	for _, tc := range cases {
+		if _, err := Load(env(with(map[string]string{tc.k: tc.v}))); err == nil {
+			t.Errorf("%s=%q should fail", tc.k, tc.v)
+		}
+	}
+}

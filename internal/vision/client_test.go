@@ -1,0 +1,147 @@
+package vision
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func TestParse(t *testing.T) {
+	ok := map[string]struct {
+		in   string
+		want Result
+	}{
+		"plain": {
+			in:   `{"category":"meme","confidence":0.9,"reason":"funny text"}`,
+			want: Result{Category: "meme", Confidence: 0.9, Reason: "funny text"},
+		},
+		"fenced uppercase": {
+			in:   "```json\n{\"category\":\"Screenshot\",\"confidence\":1,\"reason\":\"chat app\"}\n```",
+			want: Result{Category: "screenshot", Confidence: 1, Reason: "chat app"},
+		},
+		"multiple json objects": {
+			in:   `{"category":"document","confidence":0.88,"reason":"invoice"} {"extra":"ignored"}`,
+			want: Result{Category: "document", Confidence: 0.88, Reason: "invoice"},
+		},
+		"braces inside strings and prose": {
+			in:   `Note {1}: {"category":" Trash ","confidence":0.75,"reason":"dark {frame} \"}\" \\"} {tail}`,
+			want: Result{Category: "trash", Confidence: 0.75, Reason: `dark {frame} "}" \`},
+		},
+	}
+	for n, tc := range ok {
+		got, err := parse(tc.in)
+		if err != nil {
+			t.Errorf("%s: %v", n, err)
+			continue
+		}
+		if got != tc.want {
+			t.Errorf("%s: got %+v, want %+v", n, got, tc.want)
+		}
+	}
+	for _, in := range []string{
+		`nope`,
+		`{"category":"cat","confidence":.5}`,
+		`{"category":"meme","confidence":1.5}`,
+		`{"category":"meme","confidence":-0.1}`,
+		`{"category":"meme","confidence":0.9`,
+		`{"category":"meme","confidence":0.9,"reason":"unterminated`,
+	} {
+		if _, err := parse(in); err == nil {
+			t.Errorf("%q should fail", in)
+		}
+	}
+}
+
+func TestClassify(t *testing.T) {
+	var auth string
+	var req map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/chat/completions" {
+			t.Errorf("path %s", r.URL.Path)
+		}
+		auth = r.Header.Get("Authorization")
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+		}
+		fmt.Fprint(w, `{"choices":[{"message":{"content":"{\"category\":\"document\",\"confidence\":0.95,\"reason\":\"receipt\"}"}}]}`)
+	}))
+	defer srv.Close()
+
+	c := New(srv.URL+"/v1/", "", "m", time.Second)
+	res, err := c.Classify(context.Background(), []byte("img"), "image/jpeg")
+	if err != nil || res.Category != "document" || res.Confidence != 0.95 || res.Reason != "receipt" {
+		t.Fatalf("%v %+v", err, res)
+	}
+	if auth != "" || req["temperature"] != 0.0 || req["max_tokens"] != 400.0 || req["response_format"] == nil {
+		t.Fatalf("auth=%q req=%v", auth, req)
+	}
+	if !strings.Contains(fmt.Sprint(req["messages"]), "data:image/jpeg;base64,") {
+		t.Fatal("missing data URL")
+	}
+	if _, err := New(srv.URL+"/v1", "sk", "m", time.Second).Classify(context.Background(), nil, "image/png"); err != nil {
+		t.Fatal(err)
+	}
+	if auth != "Bearer sk" {
+		t.Fatalf("auth=%q", auth)
+	}
+}
+
+func TestClassifyErrorsAndResponseFormatFallback(t *testing.T) {
+	t.Run("http non-2xx", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusBadRequest)
+			fmt.Fprint(w, `{"error":"invalid model"}`)
+		}))
+		defer srv.Close()
+		_, err := New(srv.URL, "k", "m", time.Second).Classify(context.Background(), []byte("img"), "image/jpeg")
+		if err == nil || !strings.Contains(err.Error(), "vision status 400") {
+			t.Fatalf("expected 400 error, got %v", err)
+		}
+	})
+
+	t.Run("empty choices", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			fmt.Fprint(w, `{"choices":[]}`)
+		}))
+		defer srv.Close()
+		_, err := New(srv.URL, "k", "m", time.Second).Classify(context.Background(), []byte("img"), "image/jpeg")
+		if err == nil || !strings.Contains(err.Error(), "unexpected response") {
+			t.Fatalf("expected empty choices error, got %v", err)
+		}
+	})
+
+	t.Run("response_format 400 fallback", func(t *testing.T) {
+		var calls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			var req map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				t.Error(err)
+			}
+			if _, has := req["response_format"]; has {
+				w.WriteHeader(http.StatusBadRequest)
+				fmt.Fprint(w, `{"error":"Unsupported parameter: Response_Format"}`)
+				return
+			}
+			fmt.Fprint(w, `{"choices":[{"message":{"content":"{\"category\":\"keep\",\"confidence\":0.9,\"reason\":\"photo\"}"}}]}`)
+		}))
+		defer srv.Close()
+
+		c := New(srv.URL, "", "m", time.Second)
+		res, err := c.Classify(context.Background(), []byte("img"), "image/jpeg")
+		if err != nil || res.Category != "keep" || calls.Load() != 2 {
+			t.Fatalf("first call: err=%v res=%+v calls=%d", err, res, calls.Load())
+		}
+		// Subsequent calls remember noResponseFormat and send only 1 request.
+		res, err = c.Classify(context.Background(), []byte("img2"), "image/jpeg")
+		if err != nil || res.Category != "keep" || calls.Load() != 3 {
+			t.Fatalf("second call: err=%v res=%+v calls=%d", err, res, calls.Load())
+		}
+	})
+}

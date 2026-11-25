@@ -1,0 +1,17 @@
+services:
+  immich-ai-sorter:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      - sorter-data:/data
+    # Join Immich's network if you use its internal hostname in IMMICH_URL:
+    # networks: [immich]
+
+volumes:
+  sorter-data:
+
+# networks:
+#   immich:
+#     name: immich_default
+#     external: true
