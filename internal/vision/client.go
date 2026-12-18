@@ -4,6 +4,7 @@ package vision
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -18,14 +19,23 @@ import (
 	"github.com/varptini/immich-ai-sorter/internal/httpx"
 )
 
-const prompt = `Classify this image into exactly one category:
+const promptHeader = `Classify this image into exactly one category:
 - keep: real photos, memories, family, portraits, landscapes, pets, everyday photography
 - meme: memes, reaction images, stickers, edited jokes, image macros with text
 - screenshot: phone/desktop screenshots, chat logs, app screens, social feeds
 - document: receipts, invoices, tickets, notes, IDs, whiteboards, QR codes, bank transfers
-- trash: extremely blurry/unusable images, accidental pocket/black frames
-Reply with strict JSON only, no markdown: {"category":"...","confidence":0.0,"reason":"short reason"}
+- trash: extremely blurry/unusable images, accidental pocket/black frames`
+
+const promptFooter = `Reply with strict JSON only, no markdown: {"category":"...","confidence":0.0,"reason":"short reason"}
 confidence is a number between 0 and 1.`
+
+const promptVersion = "v1"
+
+// Category is an extra user-defined label added to the classification prompt.
+type Category struct {
+	ID          string
+	Description string
+}
 
 var categories = map[string]bool{"keep": true, "meme": true, "screenshot": true, "document": true, "trash": true}
 
@@ -39,18 +49,45 @@ type Result struct {
 // Client calls <baseURL>/chat/completions.
 type Client struct {
 	url, key, model  string
+	prompt           string
+	promptHash       string
+	cats             map[string]bool
 	http             *http.Client
 	noResponseFormat atomic.Bool
 }
 
 // New creates a client. baseURL must include the API version prefix (e.g. https://api.openai.com/v1).
-// An empty apiKey omits the Authorization header.
-func New(baseURL, apiKey, model string, timeout time.Duration) *Client {
+// An empty apiKey omits the Authorization header. Extra categories extend the prompt.
+func New(baseURL, apiKey, model string, timeout time.Duration, extra ...Category) *Client {
+	var sb strings.Builder
+	sb.WriteString(promptHeader)
+	cats := make(map[string]bool, len(categories)+len(extra))
+	for k, v := range categories {
+		cats[k] = v
+	}
+	for _, c := range extra {
+		cats[c.ID] = true
+		sb.WriteString("\n- ")
+		sb.WriteString(c.ID)
+		sb.WriteString(": ")
+		sb.WriteString(c.Description)
+	}
+	sb.WriteString("\n")
+	sb.WriteString(promptFooter)
+	p := sb.String()
+	sum := sha256.Sum256([]byte(promptVersion + "\x00" + p))
 	return &Client{
 		url: strings.TrimRight(strings.TrimSpace(baseURL), "/") + "/chat/completions",
-		key: apiKey, model: model, http: &http.Client{Timeout: timeout},
+		key: apiKey, model: model, prompt: p, promptHash: fmt.Sprintf("%x", sum[:8]), cats: cats,
+		http: &http.Client{Timeout: timeout},
 	}
 }
+
+// Model returns the configured model name (used to detect model changes).
+func (c *Client) Model() string { return c.model }
+
+// PromptHash identifies the active prompt (including custom categories).
+func (c *Client) PromptHash() string { return c.promptHash }
 
 // Classify asks the model to categorize one image.
 func (c *Client) Classify(ctx context.Context, img []byte, mime string) (Result, error) {
@@ -85,7 +122,7 @@ func (c *Client) Classify(ctx context.Context, img []byte, mime string) (Result,
 	if strings.TrimSpace(out.Choices[0].Message.Content) == "" && out.Choices[0].FinishReason == "length" {
 		return Result{}, errors.New("vision: empty content (finish_reason=length)")
 	}
-	return parse(out.Choices[0].Message.Content)
+	return parseWith(out.Choices[0].Message.Content, c.cats)
 }
 
 func (c *Client) call(ctx context.Context, img []byte, mime string, responseFormat bool) (int, []byte, error) {
@@ -93,7 +130,7 @@ func (c *Client) call(ctx context.Context, img []byte, mime string, responseForm
 		// 2048 leaves headroom for hybrid reasoning models whose thinking tokens share max_tokens.
 		"model": c.model, "temperature": 0, "max_tokens": 2048,
 		"messages": []any{map[string]any{"role": "user", "content": []any{
-			map[string]string{"type": "text", "text": prompt},
+			map[string]string{"type": "text", "text": c.prompt},
 			// no "detail" key: some compatible servers reject unknown image_url fields
 			map[string]any{"type": "image_url", "image_url": map[string]string{
 				"url": "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(img)}},
@@ -128,9 +165,14 @@ func (c *Client) call(ctx context.Context, img []byte, mime string, responseForm
 	return resp.StatusCode, raw, nil
 }
 
-// parse extracts and validates the JSON verdict, tolerating ```json fences, surrounding prose,
-// or trailing JSON objects.
+// parse extracts and validates the JSON verdict against the built-in categories.
 func parse(content string) (Result, error) {
+	return parseWith(content, categories)
+}
+
+// parseWith extracts and validates the JSON verdict, tolerating ```json fences, surrounding prose,
+// or trailing JSON objects.
+func parseWith(content string, allowed map[string]bool) (Result, error) {
 	var r Result
 	var parseErr error
 	for rest := content; ; {
@@ -149,7 +191,7 @@ func parse(content string) (Result, error) {
 		rest = rest[nextIdx:]
 	}
 	r.Category = strings.ToLower(strings.TrimSpace(r.Category))
-	if !categories[r.Category] {
+	if !allowed[r.Category] {
 		return Result{}, fmt.Errorf("vision: unknown category %q", r.Category)
 	}
 	if math.IsNaN(r.Confidence) || math.IsInf(r.Confidence, 0) || r.Confidence < 0 || r.Confidence > 1 {

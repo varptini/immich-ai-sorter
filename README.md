@@ -2,6 +2,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Go 1.25+](https://img.shields.io/badge/Go-1.25%2B-00ADD8.svg)](go.mod)
+[![CI](https://github.com/varptini/immich-ai-sorter/actions/workflows/ci.yml/badge.svg)](https://github.com/varptini/immich-ai-sorter/actions/workflows/ci.yml)
 
 Servicio en Go que revisa tus fotos de Immich vía API, las clasifica con un modelo de visión (API compatible con OpenAI) y mete memes, capturas, documentos y basura en álbumes por categoría (opcionalmente las archiva). **Nunca borra nada ni toca archivos en disco.**
 
@@ -48,8 +49,32 @@ Cuando las clasificaciones del log sean correctas, pon `DRY_RUN=false` y reinici
 | `PAGE_SIZE` | `250` | 1..1000 |
 | `SCAN_INTERVAL` | `15m` | `0` = una pasada |
 | `SCAN_FULL_ON_START` | `true` | Escaneo completo al arrancar |
-| `DRY_RUN` | `false` (`true` en `.env.example`) | Solo registrar |
+| `DRY_RUN` | `false` (`true` en `.env.example`) | Solo registrar (y escribir el CSV de `DRY_RUN_REPORT`) |
+| `DRY_RUN_REPORT` | `$DATA_DIR/dryrun.csv` | CSV con `assetId,category,confidence,reason,action` en dry-run |
+| `RECLASSIFY_ON_MODEL_CHANGE` | `false` | Si el modelo o el prompt cambian, reprocesa todo (rescan completo) |
+| `CONFIDENCE_CATEGORIES` | — | Umbrales por categoría, p. ej. `trash=0.95,screenshot=0.7` |
+| `CUSTOM_CATEGORIES` | — | Categorías propias: `id=Album\|descripción; ...` |
+| `HEALTH_ADDR` | `:8080` | Servidor HTTP para `/healthz` y `/metrics` (`off` lo desactiva) |
 | `DATA_DIR` | `/data` | Ubicación de `state.db` |
+
+### Categorías personalizadas
+
+```sh
+CUSTOM_CATEGORIES="recibo=Recibos|facturas, tickets o comprobantes de pago; paisaje=Paisajes|fotos de paisajes y naturaleza"
+```
+
+Cada categoría nueva se agrega al prompt del modelo y a `SORT_CATEGORIES` por defecto; los assets que el modelo
+clasifique con esa etiqueta se archivan en `ALBUM_PREFIX + Album` (p. ej. `IA - Recibos`). `keep`, `meme`,
+`screenshot`, `document` y `trash` están reservadas.
+
+### Monitoreo
+
+Con `HEALTH_ADDR=:8080` (el `docker-compose.yml` publica `8089:8080`) el servicio expone:
+
+- `GET /healthz` → JSON con el estado del último escaneo (inicio/fin, clasificados, fallidos, último error y totales).
+- `GET /metrics` → formato Prometheus: `sorter_last_scan_timestamp_seconds`, `sorter_assets_classified_total`, `sorter_assets_failed_total`, `sorter_assets_actioned_total`, `sorter_scan_in_progress`, `sorter_dry_run`.
+
+Útil para Uptime Kuma, NetPulse o cualquier dashboard.
 
 ## Pruebas
 

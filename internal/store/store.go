@@ -23,6 +23,8 @@ type Record struct {
 	Album       string    `json:"album"`
 	Archived    bool      `json:"archived"`
 	ProcessedAt time.Time `json:"processedAt"`
+	Model       string    `json:"model,omitempty"`
+	PromptHash  string    `json:"promptHash,omitempty"`
 }
 
 // Store wraps the bbolt database.

@@ -104,3 +104,49 @@ func TestInvalid(t *testing.T) {
 		}
 	}
 }
+
+func TestNewOptions(t *testing.T) {
+	c, err := Load(env(with(map[string]string{
+		"HEALTH_ADDR":                "127.0.0.1:9090",
+		"RECLASSIFY_ON_MODEL_CHANGE": "true",
+		"DRY_RUN_REPORT":             "/tmp/r.csv",
+		"CUSTOM_CATEGORIES":          "recibo=Recibos|facturas y comprobantes; paisaje=Paisajes|fotos de paisajes",
+		"CONFIDENCE_CATEGORIES":      "trash=0.95,recibo=0.7",
+	})))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.HealthAddr != "127.0.0.1:9090" || !c.ReclassifyOnModelChange || c.DryRunReport != "/tmp/r.csv" {
+		t.Fatalf("bad new options: %+v", c)
+	}
+	if len(c.CustomCategories) != 2 || c.CustomCategories[0] != (Category{ID: "recibo", Album: "Recibos", Description: "facturas y comprobantes"}) ||
+		c.CustomCategories[1].ID != "paisaje" {
+		t.Fatalf("bad custom categories: %+v", c.CustomCategories)
+	}
+	if !slices.Contains(c.SortCategories, "recibo") || !slices.Contains(c.SortCategories, "paisaje") {
+		t.Fatalf("custom categories should be sortable by default: %v", c.SortCategories)
+	}
+	if c.ThresholdFor("trash") != 0.95 || c.ThresholdFor("recibo") != 0.7 || c.ThresholdFor("meme") != 0.85 {
+		t.Fatalf("bad thresholds: %+v / %v", c.ConfidenceByCategory, c.ConfidenceThreshold)
+	}
+	off, err := Load(env(with(map[string]string{"HEALTH_ADDR": "off"})))
+	if err != nil || off.HealthAddr != "" {
+		t.Fatalf("HEALTH_ADDR=off should disable the server: %+v err=%v", off.HealthAddr, err)
+	}
+	for _, bad := range []map[string]string{
+		{"CUSTOM_CATEGORIES": "SinIgual"},
+		{"CUSTOM_CATEGORIES": "recibo=soloalbum"},
+		{"CUSTOM_CATEGORIES": "keep=Keep|x"},
+		{"CUSTOM_CATEGORIES": "recibo=Recibos|uno;recibo=Recibos|dos"},
+		{"CUSTOM_CATEGORIES": "1recibo=Recibos|almohadilla"},
+		{"CONFIDENCE_CATEGORIES": "meme=2"},
+		{"CONFIDENCE_CATEGORIES": "meme=NaN"},
+		{"CONFIDENCE_CATEGORIES": "desconocida=0.5"},
+		{"CONFIDENCE_CATEGORIES": "meme"},
+		{"RECLASSIFY_ON_MODEL_CHANGE": "quizas"},
+	} {
+		if _, err := Load(env(with(bad))); err == nil {
+			t.Errorf("%v should fail validation", bad)
+		}
+	}
+}

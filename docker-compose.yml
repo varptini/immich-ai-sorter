@@ -3,6 +3,8 @@ services:
     build: .
     restart: unless-stopped
     env_file: .env
+    ports:
+      - "8089:8080" # /healthz and /metrics (change the host port if 8089 is taken)
     volumes:
       - sorter-data:/data
     # Join Immich's network if you use its internal hostname in IMMICH_URL:

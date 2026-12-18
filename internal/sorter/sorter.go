@@ -3,15 +3,19 @@ package sorter
 
 import (
 	"context"
+	"encoding/csv"
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/varptini/immich-ai-sorter/internal/config"
+	"github.com/varptini/immich-ai-sorter/internal/health"
 	"github.com/varptini/immich-ai-sorter/internal/immich"
 	"github.com/varptini/immich-ai-sorter/internal/store"
 	"github.com/varptini/immich-ai-sorter/internal/vision"
@@ -20,12 +24,19 @@ import (
 const (
 	metaFullScan  = "full_scan_completed"
 	metaLastScan  = "last_scan_at"
+	metaModelFP   = "model_fingerprint"
 	overlap       = time.Hour
 	flushGrace    = 30 * time.Second
 	maxDryRunSeen = 100_000
 )
 
 var albumNames = map[string]string{"meme": "Memes", "screenshot": "Capturas", "trash": "Basura", "document": "Documentos"}
+
+// fingerprinter is implemented by classifiers that can identify their model and prompt.
+type fingerprinter interface {
+	Model() string
+	PromptHash() string
+}
 
 // Immich is the subset of the Immich client used by the sorter.
 type Immich interface {
@@ -43,22 +54,46 @@ type Classifier interface {
 
 // Sorter holds the scan dependencies and state.
 type Sorter struct {
-	cfg    config.Config
-	im     Immich
-	ai     Classifier
-	st     *store.Store
-	albums map[string]string // album name -> ID cache
-	seen   map[string]bool   // dry-run only: avoids re-classifying within one process
-	sort   map[string]bool
+	cfg        config.Config
+	im         Immich
+	ai         Classifier
+	st         *store.Store
+	albums     map[string]string // album name -> ID cache
+	seen       map[string]bool   // dry-run only: avoids re-classifying within one process
+	sort       map[string]bool
+	health     *health.Tracker
+	model      string
+	promptHash string
 }
 
 // New builds a Sorter.
 func New(cfg config.Config, im Immich, ai Classifier, st *store.Store) *Sorter {
-	s := &Sorter{cfg: cfg, im: im, ai: ai, st: st, albums: map[string]string{}, seen: map[string]bool{}, sort: map[string]bool{}}
+	s := &Sorter{cfg: cfg, im: im, ai: ai, st: st, albums: map[string]string{}, seen: map[string]bool{},
+		sort: map[string]bool{}, health: health.New()}
 	for _, c := range cfg.SortCategories {
 		s.sort[c] = true
 	}
+	if fp, ok := ai.(fingerprinter); ok {
+		s.model, s.promptHash = fp.Model(), fp.PromptHash()
+	}
 	return s
+}
+
+// Health returns the live scan tracker exposed over HTTP.
+func (s *Sorter) Health() *health.Tracker { return s.health }
+
+func (s *Sorter) fingerprint() string { return s.model + "\x00" + s.promptHash }
+
+func (s *Sorter) albumName(cat string) string {
+	if name, ok := albumNames[cat]; ok {
+		return name
+	}
+	for _, cc := range s.cfg.CustomCategories {
+		if cc.ID == cat {
+			return cc.Album
+		}
+	}
+	return ""
 }
 
 // Run does an initial scan and then, if ScanInterval > 0, keeps scanning until ctx is cancelled.
@@ -86,15 +121,31 @@ func (s *Sorter) done(id string) bool {
 	if s.cfg.DryRun {
 		return s.seen[id]
 	}
-	return s.st.Has(id)
+	if !s.st.Has(id) {
+		return false
+	}
+	if !s.cfg.ReclassifyOnModelChange {
+		return true
+	}
+	r, ok := s.st.Get(id)
+	if !ok {
+		return false
+	}
+	return r.Model == s.model && r.PromptHash == s.promptHash
 }
 
 // Scan walks the timeline once. When forceFull is false and a full scan was already completed,
 // only assets created since the last scan (minus an overlap) are visited.
-func (s *Sorter) Scan(ctx context.Context, forceFull bool) error {
+func (s *Sorter) Scan(ctx context.Context, forceFull bool) (err error) {
 	start := time.Now()
+	s.health.ScanStarted(s.cfg.DryRun)
+	var failed, total int
+	defer func() { s.health.ScanFinished(total, failed, err) }()
 	var after time.Time
 	incremental := !forceFull && !s.cfg.DryRun && s.st.Meta(metaFullScan) == "true"
+	if incremental && s.cfg.ReclassifyOnModelChange && s.st.Meta(metaModelFP) != s.fingerprint() {
+		incremental = false // model or prompt changed: revisit every asset
+	}
 	if incremental {
 		if t, err := time.Parse(time.RFC3339, s.st.Meta(metaLastScan)); err == nil {
 			after = t.Add(-overlap)
@@ -104,7 +155,6 @@ func (s *Sorter) Scan(ctx context.Context, forceFull bool) error {
 	}
 	slog.Info("scan started", "incremental", incremental, "dry_run", s.cfg.DryRun)
 
-	var failed, total int
 	for page := 1; ; {
 		items, next, err := s.im.Search(ctx, page, s.cfg.PageSize, after)
 		if err != nil {
@@ -136,7 +186,14 @@ func (s *Sorter) Scan(ctx context.Context, forceFull bool) error {
 		slog.Warn("scan had failures, keeping checkpoint for retry", "failed", failed)
 		return nil
 	}
-	return errors.Join(s.st.SetMeta(metaLastScan, start.UTC().Format(time.RFC3339)), s.st.SetMeta(metaFullScan, "true"))
+	errs := []error{
+		s.st.SetMeta(metaLastScan, start.UTC().Format(time.RFC3339)),
+		s.st.SetMeta(metaFullScan, "true"),
+	}
+	if s.cfg.ReclassifyOnModelChange {
+		errs = append(errs, s.st.SetMeta(metaModelFP, s.fingerprint()))
+	}
+	return errors.Join(errs...)
 }
 
 type classified struct {
@@ -206,17 +263,33 @@ func (s *Sorter) classify(ctx context.Context, id string) (vision.Result, error)
 	return s.ai.Classify(ctx, img, mime)
 }
 
+type dryRunRow struct {
+	ID, Category, Confidence, Reason, Action string
+}
+
 // apply files results into albums (and archives), persisting each category group only after Immich succeeded.
 // It returns the number of assets that could not be applied.
 func (s *Sorter) apply(ctx context.Context, results []classified) (failed int) {
 	groups := map[string][]classified{} // category -> matches; "" -> assets that need no action
+	var rows []dryRunRow
 	for _, c := range results {
 		cat := ""
-		if s.sort[c.res.Category] && c.res.Confidence >= s.cfg.ConfidenceThreshold {
+		if s.sort[c.res.Category] && c.res.Confidence >= s.cfg.ThresholdFor(c.res.Category) {
 			cat = c.res.Category
 		}
 		slog.Info("classified", "asset", c.id, "category", c.res.Category, "confidence", c.res.Confidence, "reason", c.res.Reason, "action", cat != "")
 		groups[cat] = append(groups[cat], c)
+		if s.cfg.DryRun {
+			action := ""
+			if cat != "" {
+				action = "album:" + s.cfg.AlbumPrefix + s.albumName(cat)
+			}
+			rows = append(rows, dryRunRow{ID: c.id, Category: c.res.Category,
+				Confidence: strconv.FormatFloat(c.res.Confidence, 'f', 3, 64), Reason: c.res.Reason, Action: action})
+		}
+	}
+	if s.cfg.DryRun {
+		s.writeDryRunReport(rows)
 	}
 	for cat, group := range groups {
 		if err := s.applyGroup(ctx, cat, group); err != nil {
@@ -227,10 +300,48 @@ func (s *Sorter) apply(ctx context.Context, results []classified) (failed int) {
 	return failed
 }
 
+// dryRunReportPath returns where the dry-run CSV is written ("" disables it).
+func (s *Sorter) dryRunReportPath() string {
+	if s.cfg.DryRunReport != "" {
+		return s.cfg.DryRunReport
+	}
+	if s.cfg.DataDir != "" {
+		return filepath.Join(s.cfg.DataDir, "dryrun.csv")
+	}
+	return ""
+}
+
+// writeDryRunReport appends the classifications of one page to the dry-run CSV (with header).
+func (s *Sorter) writeDryRunReport(rows []dryRunRow) {
+	path := s.dryRunReportPath()
+	if path == "" || len(rows) == 0 {
+		return
+	}
+	_, statErr := os.Stat(path)
+	needHeader := statErr != nil
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		slog.Warn("dry-run report", "err", err)
+		return
+	}
+	defer f.Close()
+	w := csv.NewWriter(f)
+	if needHeader {
+		_ = w.Write([]string{"assetId", "category", "confidence", "reason", "action"})
+	}
+	for _, r := range rows {
+		_ = w.Write([]string{r.ID, r.Category, r.Confidence, r.Reason, r.Action})
+	}
+	w.Flush()
+	if err := w.Error(); err != nil {
+		slog.Warn("dry-run report write", "err", err)
+	}
+}
+
 func (s *Sorter) applyGroup(ctx context.Context, cat string, group []classified) error {
 	album, archive := "", false
 	if cat != "" {
-		album = s.cfg.AlbumPrefix + albumNames[cat]
+		album = s.cfg.AlbumPrefix + s.albumName(cat)
 		archive = s.cfg.ArchiveDetected && cat != "document"
 	}
 	recs := make(map[string]store.Record, len(group))
@@ -238,7 +349,7 @@ func (s *Sorter) applyGroup(ctx context.Context, cat string, group []classified)
 	for i, c := range group {
 		ids[i] = c.id
 		recs[c.id] = store.Record{Category: c.res.Category, Confidence: c.res.Confidence, Reason: c.res.Reason,
-			Album: album, Archived: archive, ProcessedAt: time.Now().UTC()}
+			Album: album, Archived: archive, ProcessedAt: time.Now().UTC(), Model: s.model, PromptHash: s.promptHash}
 	}
 	if s.cfg.DryRun {
 		for _, id := range ids {
@@ -278,6 +389,7 @@ func (s *Sorter) applyGroup(ctx context.Context, cat string, group []classified)
 				return err
 			}
 		}
+		s.health.AddActioned(len(ids))
 	}
 	return s.st.Put(recs)
 }

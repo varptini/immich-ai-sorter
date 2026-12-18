@@ -156,3 +156,26 @@ func TestClassifyErrorsAndResponseFormatFallback(t *testing.T) {
 		}
 	})
 }
+
+func TestCustomCategoriesAndFingerprint(t *testing.T) {
+	c := New("http://x/v1", "", "m", time.Second, Category{ID: "recibo", Description: "facturas y tickets de compra"})
+	if !strings.Contains(c.prompt, "- recibo: facturas y tickets de compra") {
+		t.Fatalf("prompt missing custom category:\n%s", c.prompt)
+	}
+	if c.Model() != "m" || c.PromptHash() == "" {
+		t.Fatalf("bad fingerprint: model=%q hash=%q", c.Model(), c.PromptHash())
+	}
+	if _, err := parseWith(`{"category":"recibo","confidence":0.9}`, c.cats); err != nil {
+		t.Fatalf("custom category should be accepted by the client parser: %v", err)
+	}
+	if _, err := parse(`{"category":"recibo","confidence":0.9}`); err == nil {
+		t.Fatal("built-in parser must reject unknown categories")
+	}
+	plain := New("http://x/v1", "", "m", time.Second)
+	if plain.PromptHash() == c.PromptHash() {
+		t.Fatal("prompt hash must differ when custom categories are added")
+	}
+	if plain.PromptHash() != New("http://x/v1", "", "m", time.Second).PromptHash() {
+		t.Fatal("prompt hash must be deterministic")
+	}
+}

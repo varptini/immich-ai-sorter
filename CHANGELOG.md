@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.2.0
+
+- **CI con GitHub Actions** (`.github/workflows/ci.yml`): `gofmt`, `go vet`, `go test -race`, `go build` y build de la imagen Docker.
+- **Servidor de salud y métricas** (`internal/health`, `HEALTH_ADDR` por defecto `:8080`):
+  - `GET /healthz` con estado del último escaneo y totales.
+  - `GET /metrics` en formato Prometheus (`sorter_last_scan_timestamp_seconds`, `sorter_assets_classified_total`, `sorter_assets_failed_total`, `sorter_assets_actioned_total`, ...).
+  - Dockerfile: `EXPOSE 8080` y `HEALTHCHECK` contra `/healthz`; compose publica `8089:8080`.
+- **Reproceso al cambiar modelo o prompt** (`RECLASSIFY_ON_MODEL_CHANGE=true`): cada `Record` guarda `model` y `promptHash`; si el modelo o el prompt activos no coinciden, se fuerza un rescan completo y se re-clasifican los assets.
+- **Reporte de dry-run**: con `DRY_RUN=true` se escribe un CSV (`DRY_RUN_REPORT` o `$DATA_DIR/dryrun.csv`) con `assetId,category,confidence,reason,action`.
+- **Umbrales por categoría** (`CONFIDENCE_CATEGORIES="trash=0.95,screenshot=0.7"`): sustituyen a `CONFIDENCE_THRESHOLD` para las categorías indicadas.
+- **Categorías personalizadas** (`CUSTOM_CATEGORIES="id=Album|descripción; ..."`): se inyectan en el prompt del modelo, se validan en `SORT_CATEGORIES` y se archivan en `ALBUM_PREFIX + Album`.
+
 ## 0.1.2
 - **Configuración predeterminada para OpenRouter y `deepseek/deepseek-v4.1-flash` (`internal/vision`, `.env.example`, `README.md`)**:
   - *Problema / Necesidad:* Con modelos híbridos de razonamiento como `deepseek/deepseek-v4.1-flash` (que soporta entrada de imagen en OpenRouter), los tokens de pensamiento comparten el presupuesto de `max_tokens`, por lo que un límite de 400 puede truncar la respuesta dejando `content` vacío.

@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -96,7 +98,12 @@ func (f *fakeImmich) Archive(_ context.Context, ids []string) error {
 type fakeAI struct {
 	verdicts map[string]vision.Result
 	failID   atomic.Pointer[string]
+	model    string
+	hash     string
 }
+
+func (a *fakeAI) Model() string      { return a.model }
+func (a *fakeAI) PromptHash() string { return a.hash }
 
 func (a *fakeAI) Classify(_ context.Context, img []byte, _ string) (vision.Result, error) {
 	id := string(img)
@@ -347,5 +354,81 @@ func TestRunPeriodicAndCancel(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("Run did not stop after cancellation")
+	}
+}
+
+func TestReclassifyOnModelChange(t *testing.T) {
+	s, f, ai, st := setup(t, false)
+	s.cfg.ReclassifyOnModelChange = true
+	ai.model, ai.hash = "m1", "h1"
+	s = New(s.cfg, s.im, ai, st)
+	if err := s.Scan(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+	r, ok := st.Get("meme1")
+	if !ok || r.Model != "m1" || r.PromptHash != "h1" {
+		t.Fatalf("record should store model/prompt hash: ok=%v %+v", ok, r)
+	}
+	baseAlbums := len(f.albums["IA - Memes"])
+	if baseAlbums != 1 {
+		t.Fatalf("albums after first scan: %v", f.albums)
+	}
+	if err := s.Scan(context.Background(), false); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.albums["IA - Memes"]) != baseAlbums {
+		t.Fatalf("same fingerprint must not reprocess: %v", f.albums)
+	}
+	ai.model = "m2"
+	s = New(s.cfg, s.im, ai, st) // simulate restart with the new model
+	if err := s.Scan(context.Background(), false); err != nil {
+		t.Fatal(err)
+	}
+	if !f.afters[len(f.afters)-1].IsZero() {
+		t.Fatalf("model change should trigger full scan, got after=%v", f.afters[len(f.afters)-1])
+	}
+	r2, _ := st.Get("meme1")
+	if r2.Model != "m2" || r2.PromptHash != "h1" {
+		t.Fatalf("record not updated after reclassification: %+v", r2)
+	}
+	if len(f.albums["IA - Memes"]) != baseAlbums+1 {
+		t.Fatalf("expected reprocessing on model change: %v", f.albums)
+	}
+}
+
+func TestPerCategoryThresholdAndCustomCategory(t *testing.T) {
+	s, f, ai, _ := setup(t, false)
+	ai.verdicts["doc1"] = vision.Result{Category: "recibo", Confidence: 0.9, Reason: "factura"}
+	s.cfg.CustomCategories = []config.Category{{ID: "recibo", Album: "Recibos", Description: "facturas"}}
+	s.sort["recibo"] = true
+	s.cfg.ConfidenceByCategory = map[string]float64{"meme": 0.99}
+	if err := s.Scan(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.albums["IA - Recibos"]) != 1 {
+		t.Fatalf("custom category not filed into its album: %v", f.albums)
+	}
+	if len(f.albums["IA - Memes"]) != 0 {
+		t.Fatalf("meme (0.95) is below per-category threshold 0.99 and must not be filed: %v", f.albums)
+	}
+}
+
+func TestDryRunReport(t *testing.T) {
+	s, _, _, _ := setup(t, true)
+	report := filepath.Join(t.TempDir(), "report.csv")
+	s.cfg.DryRunReport = report
+	if err := s.Scan(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := string(b)
+	if !strings.Contains(out, "assetId,category,confidence,reason,action") {
+		t.Fatalf("missing header:\n%s", out)
+	}
+	if !strings.Contains(out, "meme1,meme,0.950,funny,album:IA - Memes") {
+		t.Fatalf("missing meme row:\n%s", out)
 	}
 }

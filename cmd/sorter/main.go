@@ -3,12 +3,16 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log/slog"
+	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/varptini/immich-ai-sorter/internal/config"
+	"github.com/varptini/immich-ai-sorter/internal/health"
 	"github.com/varptini/immich-ai-sorter/internal/immich"
 	"github.com/varptini/immich-ai-sorter/internal/sorter"
 	"github.com/varptini/immich-ai-sorter/internal/store"
@@ -38,8 +42,30 @@ func run() error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+
+	extra := make([]vision.Category, 0, len(cfg.CustomCategories))
+	for _, c := range cfg.CustomCategories {
+		extra = append(extra, vision.Category{ID: c.ID, Description: c.Description})
+	}
 	s := sorter.New(cfg, immich.New(cfg.ImmichURL, cfg.ImmichAPIKey),
-		vision.New(cfg.AIBaseURL, cfg.AIAPIKey, cfg.AIModel, cfg.AITimeout), st)
+		vision.New(cfg.AIBaseURL, cfg.AIAPIKey, cfg.AIModel, cfg.AITimeout, extra...), st)
+
+	if cfg.HealthAddr != "" {
+		srv := &http.Server{Addr: cfg.HealthAddr, Handler: health.Handler(s.Health()), ReadHeaderTimeout: 5 * time.Second}
+		go func() {
+			slog.Info("health server listening", "addr", cfg.HealthAddr)
+			if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				slog.Error("health server", "err", err)
+			}
+		}()
+		go func() {
+			<-ctx.Done()
+			shutCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			_ = srv.Shutdown(shutCtx)
+		}()
+	}
+
 	slog.Info("starting", "dry_run", cfg.DryRun, "interval", cfg.ScanInterval, "workers", cfg.Workers)
 	if err := s.Run(ctx); err != nil && ctx.Err() == nil {
 		return err

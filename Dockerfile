@@ -10,5 +10,6 @@ RUN apk add --no-cache ca-certificates tzdata && adduser -D -u 10001 sorter && m
 COPY --from=build /sorter /usr/local/bin/sorter
 USER sorter
 VOLUME /data
-HEALTHCHECK --interval=60s --timeout=5s --retries=3 CMD pidof sorter >/dev/null || exit 1
+EXPOSE 8080
+HEALTHCHECK --interval=60s --timeout=5s --retries=3 CMD wget -q -O /dev/null http://127.0.0.1:8080/healthz || exit 1
 ENTRYPOINT ["sorter"]

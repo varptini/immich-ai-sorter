@@ -5,10 +5,18 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
 )
+
+// Category is a user-defined classification label.
+type Category struct {
+	ID          string // e.g. "recibo" (lowercase identifier returned by the model)
+	Album       string // album name (without ALBUM_PREFIX), e.g. "Recibos"
+	Description string // what belongs in this category, injected into the prompt
+}
 
 // Config holds every runtime setting of the sorter.
 type Config struct {
@@ -18,16 +26,35 @@ type Config struct {
 	AITimeout               time.Duration
 	AlbumPrefix             string
 	SortCategories          []string
+	CustomCategories        []Category
 	ArchiveDetected         bool
 	ConfidenceThreshold     float64
+	ConfidenceByCategory    map[string]float64
 	ImageSize               string
 	Workers, PageSize       int
 	ScanInterval            time.Duration
 	FullOnStart, DryRun     bool
+	ReclassifyOnModelChange bool
+	DryRunReport            string
 	DataDir                 string
+	HealthAddr              string
 }
 
-var sortable = map[string]bool{"meme": true, "screenshot": true, "trash": true, "document": true}
+var (
+	// sortable contains the built-in categories that can be filed into albums.
+	sortable = map[string]bool{"meme": true, "screenshot": true, "trash": true, "document": true}
+	// builtinAll also includes "keep", which the model may answer but is never sorted.
+	builtinAll = map[string]bool{"keep": true, "meme": true, "screenshot": true, "trash": true, "document": true}
+	categoryID = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
+)
+
+// ThresholdFor returns the confidence threshold for a category (per-category override or global).
+func (c Config) ThresholdFor(category string) float64 {
+	if v, ok := c.ConfidenceByCategory[category]; ok {
+		return v
+	}
+	return c.ConfidenceThreshold
+}
 
 // Load builds a Config using getenv (usually os.Getenv) and validates it.
 func Load(getenv func(string) string) (Config, error) {
@@ -62,20 +89,34 @@ func Load(getenv func(string) string) (Config, error) {
 		parse(k, def, func(s string) (err error) { n, err = strconv.Atoi(s); return })
 		return
 	}
+	parseUnit := func(k, raw string) (v float64, ok bool) {
+		v, err := strconv.ParseFloat(raw, 64)
+		if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > 1 {
+			errs = append(errs, fmt.Errorf("%s: %q must be a number in [0,1]", k, raw))
+			return 0, false
+		}
+		return v, true
+	}
 
 	c := Config{
 		ImmichURL: req("IMMICH_URL"), ImmichAPIKey: req("IMMICH_API_KEY"),
 		AIBaseURL: req("AI_BASE_URL"), AIAPIKey: str("AI_API_KEY", ""), AIModel: req("AI_MODEL"),
-		AITimeout:       dur("AI_TIMEOUT", "45s"),
-		AlbumPrefix:     getenvDefault(getenv, "ALBUM_PREFIX", "IA - "),
-		ArchiveDetected: boolean("ARCHIVE_DETECTED", "false"),
-		ImageSize:       str("IMMICH_IMAGE_SIZE", "preview"),
-		Workers:         integer("WORKERS", "3"),
-		PageSize:        integer("PAGE_SIZE", "250"),
-		ScanInterval:    dur("SCAN_INTERVAL", "15m"),
-		FullOnStart:     boolean("SCAN_FULL_ON_START", "true"),
-		DryRun:          boolean("DRY_RUN", "false"),
-		DataDir:         str("DATA_DIR", "/data"),
+		AITimeout:               dur("AI_TIMEOUT", "45s"),
+		AlbumPrefix:             getenvDefault(getenv, "ALBUM_PREFIX", "IA - "),
+		ArchiveDetected:         boolean("ARCHIVE_DETECTED", "false"),
+		ImageSize:               str("IMMICH_IMAGE_SIZE", "preview"),
+		Workers:                 integer("WORKERS", "3"),
+		PageSize:                integer("PAGE_SIZE", "250"),
+		ScanInterval:            dur("SCAN_INTERVAL", "15m"),
+		FullOnStart:             boolean("SCAN_FULL_ON_START", "true"),
+		DryRun:                  boolean("DRY_RUN", "false"),
+		ReclassifyOnModelChange: boolean("RECLASSIFY_ON_MODEL_CHANGE", "false"),
+		DryRunReport:            str("DRY_RUN_REPORT", ""),
+		DataDir:                 str("DATA_DIR", "/data"),
+		HealthAddr:              str("HEALTH_ADDR", ":8080"),
+	}
+	if c.HealthAddr == "-" || strings.EqualFold(c.HealthAddr, "off") {
+		c.HealthAddr = ""
 	}
 	parse("CONFIDENCE_THRESHOLD", "0.85", func(s string) (err error) {
 		c.ConfidenceThreshold, err = strconv.ParseFloat(s, 64)
@@ -86,10 +127,53 @@ func Load(getenv func(string) string) (Config, error) {
 		}
 		return
 	})
-	seenCats := make(map[string]bool, len(sortable))
-	for _, cat := range strings.Split(str("SORT_CATEGORIES", "meme,screenshot,trash,document"), ",") {
+
+	// CUSTOM_CATEGORIES="recibo=Recibos|recibos, facturas; paisaje=Paisajes|fotos de paisajes"
+	if raw := strings.TrimSpace(getenv("CUSTOM_CATEGORIES")); raw != "" {
+		seen := map[string]bool{}
+		for _, entry := range strings.Split(raw, ";") {
+			entry = strings.TrimSpace(entry)
+			if entry == "" {
+				continue
+			}
+			idPart, rest, ok := strings.Cut(entry, "=")
+			id := strings.ToLower(strings.TrimSpace(idPart))
+			if !ok || !categoryID.MatchString(id) {
+				errs = append(errs, fmt.Errorf("CUSTOM_CATEGORIES: %q must have the form id=Album|description (id lowercase)", entry))
+				continue
+			}
+			if builtinAll[id] || seen[id] {
+				errs = append(errs, fmt.Errorf("CUSTOM_CATEGORIES: duplicate or reserved category %q", id))
+				continue
+			}
+			album, desc, hasDesc := strings.Cut(rest, "|")
+			album, desc = strings.TrimSpace(album), strings.TrimSpace(desc)
+			if !hasDesc || album == "" || desc == "" {
+				errs = append(errs, fmt.Errorf("CUSTOM_CATEGORIES: %q needs Album and description separated by |", entry))
+				continue
+			}
+			seen[id] = true
+			c.CustomCategories = append(c.CustomCategories, Category{ID: id, Album: album, Description: desc})
+		}
+	}
+
+	defaultCats := "meme,screenshot,trash,document"
+	for _, cc := range c.CustomCategories {
+		defaultCats += "," + cc.ID
+	}
+	seenCats := make(map[string]bool)
+	for _, cat := range strings.Split(str("SORT_CATEGORIES", defaultCats), ",") {
 		cat = strings.TrimSpace(cat)
-		if !sortable[cat] {
+		allowed := sortable[cat]
+		if !allowed {
+			for _, cc := range c.CustomCategories {
+				if cc.ID == cat {
+					allowed = true
+					break
+				}
+			}
+		}
+		if !allowed {
 			errs = append(errs, fmt.Errorf("SORT_CATEGORIES: unknown category %q", cat))
 			continue
 		}
@@ -99,6 +183,31 @@ func Load(getenv func(string) string) (Config, error) {
 		seenCats[cat] = true
 		c.SortCategories = append(c.SortCategories, cat)
 	}
+
+	// CONFIDENCE_CATEGORIES="trash=0.95,screenshot=0.7" overrides CONFIDENCE_THRESHOLD per category.
+	if raw := strings.TrimSpace(getenv("CONFIDENCE_CATEGORIES")); raw != "" {
+		c.ConfidenceByCategory = map[string]float64{}
+		for _, pair := range strings.Split(raw, ",") {
+			pair = strings.TrimSpace(pair)
+			if pair == "" {
+				continue
+			}
+			cat, val, ok := strings.Cut(pair, "=")
+			cat, val = strings.ToLower(strings.TrimSpace(cat)), strings.TrimSpace(val)
+			known := builtinAll[cat]
+			if !known {
+				known = seenCats[cat]
+			}
+			if !ok || !known {
+				errs = append(errs, fmt.Errorf("CONFIDENCE_CATEGORIES: %q must be category=threshold with a known category", pair))
+				continue
+			}
+			if v, ok := parseUnit("CONFIDENCE_CATEGORIES."+cat, val); ok {
+				c.ConfidenceByCategory[cat] = v
+			}
+		}
+	}
+
 	if c.AITimeout <= 0 {
 		errs = append(errs, errors.New("AI_TIMEOUT must be > 0"))
 	}
