@@ -23,6 +23,8 @@ type Status struct {
 	TotalClassified    uint64    `json:"total_classified"`
 	TotalFailed        uint64    `json:"total_failed"`
 	TotalActioned      uint64    `json:"total_actioned"`
+	DailyUsed          int       `json:"daily_used"`
+	DailyLimit         int       `json:"daily_limit"`
 }
 
 // Tracker is safe for concurrent use by the sorter workers and the HTTP handler.
@@ -61,6 +63,14 @@ func (t *Tracker) ScanFinished(classified, failed int, err error) {
 	}
 	t.st.TotalClassified += uint64(max(classified, 0))
 	t.st.TotalFailed += uint64(max(failed, 0))
+}
+
+// SetDaily records today's processed count and the configured daily limit.
+func (t *Tracker) SetDaily(used, limit int) {
+	t.mu.Lock()
+	t.st.DailyUsed = used
+	t.st.DailyLimit = limit
+	t.mu.Unlock()
 }
 
 // AddActioned counts assets that were actually filed into an album / archived.
