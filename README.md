@@ -1,6 +1,11 @@
 # immich-ai-sorter
 
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Go 1.25+](https://img.shields.io/badge/Go-1.25%2B-00ADD8.svg)](go.mod)
+
 Servicio en Go que revisa tus fotos de Immich vía API, las clasifica con un modelo de visión (API compatible con OpenAI) y mete memes, capturas, documentos y basura en álbumes por categoría (opcionalmente las archiva). **Nunca borra nada ni toca archivos en disco.**
+
+> **English:** A tiny Go service that scans your Immich library via its API, classifies each photo with an OpenAI-compatible vision model, and files memes, screenshots, documents and junk into albums (optionally archiving them). It never deletes anything and never touches files on disk. Docker + single binary, state in bbolt.
 
 ## Arquitectura
 
@@ -51,3 +56,7 @@ Cuando las clasificaciones del log sean correctas, pon `DRY_RUN=false` y reinici
 ```sh
 go vet ./... && go test -race ./...
 ```
+
+## Licencia
+
+[MIT](LICENSE) © 2026 varptini
