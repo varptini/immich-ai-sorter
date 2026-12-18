@@ -191,3 +191,35 @@ func TestAlbumOverrides(t *testing.T) {
 		}
 	}
 }
+
+func TestAIProviderChain(t *testing.T) {
+	c, err := Load(env(with(map[string]string{
+		"AI_NAME":                "opencode-free",
+		"AI_FALLBACK_1_NAME":     "alibaba",
+		"AI_FALLBACK_1_BASE_URL": "https://al/v1",
+		"AI_FALLBACK_1_API_KEY":  "sk-al",
+		"AI_FALLBACK_1_MODEL":    "qwen3.6-plus",
+		"AI_FALLBACK_2_BASE_URL": "https://ds/v1",
+		"AI_FALLBACK_2_API_KEY":  "sk-ds",
+		"AI_FALLBACK_2_MODEL":    "deepseek-chat",
+	})))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.AIProviders) != 3 {
+		t.Fatalf("providers = %+v", c.AIProviders)
+	}
+	want := []AIProvider{
+		{Name: "opencode-free", BaseURL: "http://a/v1", APIKey: "", Model: "m"},
+		{Name: "alibaba", BaseURL: "https://al/v1", APIKey: "sk-al", Model: "qwen3.6-plus"},
+		{Name: "fallback 2", BaseURL: "https://ds/v1", APIKey: "sk-ds", Model: "deepseek-chat"},
+	}
+	for i := range want {
+		if c.AIProviders[i] != want[i] {
+			t.Errorf("provider %d = %+v, want %+v", i, c.AIProviders[i], want[i])
+		}
+	}
+	if _, err := Load(env(with(map[string]string{"AI_FALLBACK_1_BASE_URL": "https://x/v1"}))); err == nil {
+		t.Fatal("incomplete fallback should fail validation")
+	}
+}

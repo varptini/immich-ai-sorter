@@ -10,10 +10,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"math"
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -47,20 +49,57 @@ type Result struct {
 	Reason     string  `json:"reason"`
 }
 
-// Client calls <baseURL>/chat/completions.
-type Client struct {
-	url, key, model  string
-	prompt           string
-	promptHash       string
-	cats             map[string]bool
-	http             *http.Client
-	noResponseFormat atomic.Bool
-	temperature      *float64
+// Provider is one OpenAI-compatible endpoint in the fallback chain.
+type Provider struct {
+	Name    string // label for logs (e.g. "opencode-free")
+	BaseURL string
+	APIKey  string
+	Model   string
 }
 
-// New creates a client. baseURL must include the API version prefix (e.g. https://api.openai.com/v1).
-// An empty apiKey omits the Authorization header. Extra categories extend the prompt.
+// providerCooldown is how long a failed provider is skipped before being tried again.
+const providerCooldown = 10 * time.Minute
+
+type endpoint struct {
+	name, url, key, model string
+	noResponseFormat      atomic.Bool
+	mu                    sync.Mutex
+	cooldownUntil         time.Time
+}
+
+func (e *endpoint) coolingDown() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return time.Now().Before(e.cooldownUntil)
+}
+
+func (e *endpoint) fail() {
+	e.mu.Lock()
+	e.cooldownUntil = time.Now().Add(providerCooldown)
+	e.mu.Unlock()
+}
+
+// Client calls <baseURL>/chat/completions, trying providers in priority order.
+type Client struct {
+	providers   []*endpoint
+	prompt      string
+	promptHash  string
+	cats        map[string]bool
+	http        *http.Client
+	temperature *float64
+}
+
+// New creates a single-provider client. baseURL must include the API version prefix
+// (e.g. https://api.openai.com/v1). An empty apiKey omits the Authorization header.
+// Extra categories extend the prompt.
 func New(baseURL, apiKey, model string, timeout time.Duration, extra ...Category) *Client {
+	return NewChain([]Provider{{BaseURL: baseURL, APIKey: apiKey, Model: model}}, timeout, extra...)
+}
+
+// NewChain creates a client that tries providers in order, falling back to the next one
+// when a provider fails (quota, auth, 5xx, timeout, invalid response...). A failed provider
+// is skipped for providerCooldown.
+func NewChain(providers []Provider, timeout time.Duration, extra ...Category) *Client {
 	var sb strings.Builder
 	sb.WriteString(promptHeader)
 	cats := make(map[string]bool, len(categories)+len(extra))
@@ -78,10 +117,20 @@ func New(baseURL, apiKey, model string, timeout time.Duration, extra ...Category
 	sb.WriteString(promptFooter)
 	p := sb.String()
 	sum := sha256.Sum256([]byte(promptVersion + "\x00" + p))
+	eps := make([]*endpoint, 0, len(providers))
+	for i, pr := range providers {
+		name := strings.TrimSpace(pr.Name)
+		if name == "" {
+			name = fmt.Sprintf("provider %d", i+1)
+		}
+		eps = append(eps, &endpoint{
+			name: name, url: strings.TrimRight(strings.TrimSpace(pr.BaseURL), "/") + "/chat/completions",
+			key: pr.APIKey, model: pr.Model,
+		})
+	}
 	zero := 0.0
 	return &Client{
-		url: strings.TrimRight(strings.TrimSpace(baseURL), "/") + "/chat/completions",
-		key: apiKey, model: model, prompt: p, promptHash: fmt.Sprintf("%x", sum[:8]), cats: cats,
+		providers: eps, prompt: p, promptHash: fmt.Sprintf("%x", sum[:8]), cats: cats,
 		http: &http.Client{Timeout: timeout}, temperature: &zero,
 	}
 }
@@ -90,24 +139,53 @@ func New(baseURL, apiKey, model string, timeout time.Duration, extra ...Category
 // field entirely (some reasoning models reject it).
 func (c *Client) SetTemperature(t *float64) { c.temperature = t }
 
-// Model returns the configured model name (used to detect model changes).
-func (c *Client) Model() string { return c.model }
+// Model returns the primary model name (used to detect model changes).
+func (c *Client) Model() string {
+	if len(c.providers) == 0 {
+		return ""
+	}
+	return c.providers[0].model
+}
 
 // PromptHash identifies the active prompt (including custom categories).
 func (c *Client) PromptHash() string { return c.promptHash }
 
-// Classify asks the model to categorize one image.
+// Classify asks the model to categorize one image, falling back through the provider chain.
 func (c *Client) Classify(ctx context.Context, img []byte, mime string) (Result, error) {
-	useFormat := !c.noResponseFormat.Load()
-	status, raw, err := c.call(ctx, img, mime, useFormat)
+	if len(c.providers) == 0 {
+		return Result{}, errors.New("vision: no providers configured")
+	}
+	var errs []error
+	for _, ep := range c.providers {
+		if ep.coolingDown() {
+			errs = append(errs, fmt.Errorf("%s: skipped (cooldown)", ep.name))
+			continue
+		}
+		res, err := c.classifyWith(ctx, ep, img, mime)
+		if err == nil {
+			return res, nil
+		}
+		ep.fail()
+		errs = append(errs, fmt.Errorf("%s (%s): %w", ep.name, ep.model, err))
+		slog.Warn("vision provider failed, trying next", "provider", ep.name, "model", ep.model, "err", err)
+		if ctx.Err() != nil {
+			break
+		}
+	}
+	return Result{}, errors.Join(errs...)
+}
+
+func (c *Client) classifyWith(ctx context.Context, ep *endpoint, img []byte, mime string) (Result, error) {
+	useFormat := !ep.noResponseFormat.Load()
+	status, raw, err := c.call(ctx, ep, img, mime, useFormat)
 	if err != nil {
 		return Result{}, err
 	}
 	// Some OpenAI-compatible servers (e.g. Ollama/vLLM/proxies) reject response_format; remember and retry once without it.
 	if useFormat && (status == http.StatusBadRequest || status == http.StatusUnprocessableEntity) &&
 		strings.Contains(strings.ToLower(string(raw)), "response_format") {
-		c.noResponseFormat.Store(true)
-		status, raw, err = c.call(ctx, img, mime, false)
+		ep.noResponseFormat.Store(true)
+		status, raw, err = c.call(ctx, ep, img, mime, false)
 		if err != nil {
 			return Result{}, err
 		}
@@ -132,10 +210,10 @@ func (c *Client) Classify(ctx context.Context, img []byte, mime string) (Result,
 	return parseWith(out.Choices[0].Message.Content, c.cats)
 }
 
-func (c *Client) call(ctx context.Context, img []byte, mime string, responseFormat bool) (int, []byte, error) {
+func (c *Client) call(ctx context.Context, ep *endpoint, img []byte, mime string, responseFormat bool) (int, []byte, error) {
 	payload := map[string]any{
 		// 2048 leaves headroom for hybrid reasoning models whose thinking tokens share max_tokens.
-		"model": c.model, "max_tokens": 2048,
+		"model": ep.model, "max_tokens": 2048,
 		"messages": []any{map[string]any{"role": "user", "content": []any{
 			map[string]string{"type": "text", "text": c.prompt},
 			// no "detail" key: some compatible servers reject unknown image_url fields
@@ -153,14 +231,16 @@ func (c *Client) call(ctx context.Context, img []byte, mime string, responseForm
 	if err != nil {
 		return 0, nil, err
 	}
-	resp, err := httpx.Do(ctx, c.http, func() (*http.Request, error) {
-		req, err := http.NewRequest(http.MethodPost, c.url, bytes.NewReader(body))
+	// Single attempt per provider: the fallback chain decides what to do on failure.
+	resp, err := httpx.DoOnce(ctx, c.http, func() (*http.Request, error) {
+		req, err := http.NewRequest(http.MethodPost, ep.url, bytes.NewReader(body))
 		if err != nil {
 			return nil, err
 		}
 		req.Header.Set("Content-Type", "application/json")
-		if c.key != "" {
-			req.Header.Set("Authorization", "Bearer "+c.key)
+		req.Header.Set("User-Agent", "immich-ai-sorter")
+		if ep.key != "" {
+			req.Header.Set("Authorization", "Bearer "+ep.key)
 		}
 		return req, nil
 	})

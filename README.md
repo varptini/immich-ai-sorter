@@ -40,6 +40,7 @@ Cuando las clasificaciones del log sean correctas, pon `DRY_RUN=false` y reinici
 | `AI_BASE_URL`, `AI_MODEL` | — (req.) | Base con `/v1` y modelo |
 | `AI_API_KEY` | vacío | Se omite la cabecera si está vacío (Ollama) |
 | `AI_TIMEOUT` | `45s` | Timeout por petición de IA |
+| `AI_FALLBACK_N_BASE_URL/_API_KEY/_MODEL/_NAME` | — | Cadena de proveedores por prioridad (N=1..9): si el actual falla por cuota, auth, 5xx o timeout, pasa al siguiente; el que falló queda en pausa 10 min |
 | `AI_TEMPERATURE` | `0` | Temperatura de muestreo; `off` omite el campo (modelos razonadores) |
 | `ALBUM_PREFIX` | `IA - ` | Álbumes: Memes, Capturas, Basura, Documentos. `none` = sin prefijo |
 | `CATEGORY_ALBUMS` | — | Nombres de álbum por categoría, p. ej. `screenshot=Capturas de pantalla,meme=Memes` |

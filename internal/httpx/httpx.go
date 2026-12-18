@@ -19,6 +19,16 @@ const (
 	maxDelay    = 30 * time.Second
 )
 
+// DoOnce sends the request built by build exactly once, without retries.
+// Callers that implement their own fallback (e.g. a provider chain) can use it.
+func DoOnce(ctx context.Context, c *http.Client, build func() (*http.Request, error)) (*http.Response, error) {
+	req, err := build()
+	if err != nil {
+		return nil, err
+	}
+	return c.Do(req.WithContext(ctx))
+}
+
 // Do sends the request built by build, retrying on network errors, 429 and 5xx.
 // Retry-After (seconds or HTTP-date) is honored. The caller must close the returned body.
 func Do(ctx context.Context, c *http.Client, build func() (*http.Request, error)) (*http.Response, error) {

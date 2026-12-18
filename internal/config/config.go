@@ -18,11 +18,20 @@ type Category struct {
 	Description string // what belongs in this category, injected into the prompt
 }
 
+// AIProvider is one OpenAI-compatible endpoint in the priority chain.
+type AIProvider struct {
+	Name    string
+	BaseURL string
+	APIKey  string
+	Model   string
+}
+
 // Config holds every runtime setting of the sorter.
 type Config struct {
 	ImmichURL, ImmichAPIKey string
 	AIBaseURL, AIAPIKey     string
 	AIModel                 string
+	AIProviders             []AIProvider // primary first, then AI_FALLBACK_1..9
 	AITimeout               time.Duration
 	AITemperature           float64
 	OmitTemperature         bool
@@ -140,6 +149,28 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 	if c.HealthAddr == "-" || strings.EqualFold(c.HealthAddr, "off") {
 		c.HealthAddr = ""
+	}
+	// Provider chain: primary (AI_BASE_URL/AI_API_KEY/AI_MODEL) then AI_FALLBACK_1..9_*.
+	if c.AIBaseURL != "" && c.AIModel != "" {
+		c.AIProviders = append(c.AIProviders, AIProvider{
+			Name: str("AI_NAME", "primary"), BaseURL: c.AIBaseURL, APIKey: c.AIAPIKey, Model: c.AIModel,
+		})
+	}
+	for i := 1; i <= 9; i++ {
+		pre := fmt.Sprintf("AI_FALLBACK_%d_", i)
+		base := str(pre+"BASE_URL", "")
+		model := str(pre+"MODEL", "")
+		key := str(pre+"API_KEY", "")
+		if base == "" && model == "" && key == "" {
+			break
+		}
+		if base == "" || model == "" {
+			errs = append(errs, fmt.Errorf("%sBASE_URL and %sMODEL are both required", pre, pre))
+			continue
+		}
+		c.AIProviders = append(c.AIProviders, AIProvider{
+			Name: str(pre+"NAME", fmt.Sprintf("fallback %d", i)), BaseURL: base, APIKey: key, Model: model,
+		})
 	}
 	// ALBUM_PREFIX=none disables the prefix entirely (use existing album names as-is).
 	if strings.EqualFold(strings.TrimSpace(c.AlbumPrefix), "none") {

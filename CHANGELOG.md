@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Cadena de proveedores de IA por prioridad** (`AI_FALLBACK_1..9_BASE_URL/_API_KEY/_MODEL/_NAME`): intenta el proveedor principal y cae automáticamente al siguiente ante cuota agotada (429/402), auth (401/403), 5xx, timeout o respuesta inválida. Un proveedor fallido queda en cooldown 10 min; cada proveedor usa un solo intento (sin reintentos lentos) para que el fallback sea inmediato.
+
 - **`CATEGORY_ALBUMS`** (`categoria=Album,...`): nombres de álbum por categoría para reutilizar álbumes existentes; `ALBUM_PREFIX=none` desactiva el prefijo.
 - **`MAX_ASSETS`**: tope aproximado de assets por escaneo para pruebas seguras con `DRY_RUN=true`; un escaneo parcial nunca avanza el checkpoint ni marca el full scan como completo.
 

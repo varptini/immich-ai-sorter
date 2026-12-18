@@ -219,3 +219,55 @@ func TestConfidenceStringAndTemperature(t *testing.T) {
 		t.Fatalf("custom temperature not sent: %v", got["temperature"])
 	}
 }
+
+func TestProviderChainFallback(t *testing.T) {
+	bad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = w.Write([]byte(`{"error":"quota"}`))
+	}))
+	defer bad.Close()
+	goodCalls := 0
+	good := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		goodCalls++
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if body["model"] != "model-b" {
+			t.Errorf("unexpected model: %v", body["model"])
+		}
+		_, _ = w.Write([]byte(`{"choices":[{"finish_reason":"stop","message":{"content":"{\"category\":\"meme\",\"confidence\":0.9,\"reason\":\"ok\"}"}}]}`))
+	}))
+	defer good.Close()
+
+	c := NewChain([]Provider{
+		{Name: "free", BaseURL: bad.URL, Model: "model-a"},
+		{Name: "paid", BaseURL: good.URL, Model: "model-b"},
+	}, time.Second)
+	res, err := c.Classify(context.Background(), []byte("img"), "image/jpeg")
+	if err != nil || res.Category != "meme" || res.Confidence != 0.9 {
+		t.Fatalf("expected fallback result, got res=%+v err=%v", res, err)
+	}
+	if goodCalls != 1 {
+		t.Fatalf("second provider calls = %d, want 1", goodCalls)
+	}
+	// The failed provider is cooling down: next call goes straight to the good one.
+	if _, err := c.Classify(context.Background(), []byte("img"), "image/jpeg"); err != nil {
+		t.Fatal(err)
+	}
+	if goodCalls != 2 {
+		t.Fatalf("expected cooldown to skip failed provider, goodCalls=%d", goodCalls)
+	}
+}
+
+func TestProviderChainAllFail(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+	c := NewChain([]Provider{{Name: "a", BaseURL: srv.URL, Model: "m"}, {Name: "b", BaseURL: srv.URL, Model: "m"}}, time.Second)
+	if _, err := c.Classify(context.Background(), []byte("img"), "image/jpeg"); err == nil {
+		t.Fatal("expected error when every provider fails")
+	}
+	if c.Model() != "m" {
+		t.Fatalf("Model() should report the primary model, got %q", c.Model())
+	}
+}
