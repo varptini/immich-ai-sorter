@@ -24,6 +24,8 @@ type Config struct {
 	AIBaseURL, AIAPIKey     string
 	AIModel                 string
 	AITimeout               time.Duration
+	AITemperature           float64
+	OmitTemperature         bool
 	AlbumPrefix             string
 	SortCategories          []string
 	CustomCategories        []Category
@@ -208,6 +210,19 @@ func Load(getenv func(string) string) (Config, error) {
 		}
 	}
 
+	if raw := strings.TrimSpace(getenv("AI_TEMPERATURE")); raw != "" {
+		switch strings.ToLower(raw) {
+		case "none", "off", "omit":
+			c.OmitTemperature = true
+		default:
+			v, err := strconv.ParseFloat(raw, 64)
+			if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
+				errs = append(errs, fmt.Errorf("AI_TEMPERATURE: %q must be a number or \"off\"", raw))
+			} else {
+				c.AITemperature = v
+			}
+		}
+	}
 	if c.AITimeout <= 0 {
 		errs = append(errs, errors.New("AI_TIMEOUT must be > 0"))
 	}

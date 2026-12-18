@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.1
+
+- **`AI_TEMPERATURE`**: temperatura configurable (`0` por defecto); `off` omite el campo del payload para modelos razonadores que lo rechazan.
+- **`confidence` como string**: el parser acepta `"confidence":"0.87"` además del número.
+- **Releases automáticos** (`.github/workflows/release.yml` + `.goreleaser.yaml`):
+  - binarios Linux/macOS/Windows amd64+arm64 y checksums adjuntos al release de GitHub en cada tag `v*`.
+  - imagen Docker multi-arch (`linux/amd64`, `linux/arm64`) publicada en `ghcr.io/varptini/immich-ai-sorter`.
+
 ## 0.2.0
 
 - **CI con GitHub Actions** (`.github/workflows/ci.yml`): `gofmt`, `go vet`, `go test -race`, `go build` y build de la imagen Docker.

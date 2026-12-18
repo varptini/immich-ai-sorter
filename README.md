@@ -40,6 +40,7 @@ Cuando las clasificaciones del log sean correctas, pon `DRY_RUN=false` y reinici
 | `AI_BASE_URL`, `AI_MODEL` | — (req.) | Base con `/v1` y modelo |
 | `AI_API_KEY` | vacío | Se omite la cabecera si está vacío (Ollama) |
 | `AI_TIMEOUT` | `45s` | Timeout por petición de IA |
+| `AI_TEMPERATURE` | `0` | Temperatura de muestreo; `off` omite el campo (modelos razonadores) |
 | `ALBUM_PREFIX` | `IA - ` | Álbumes: Memes, Capturas, Basura, Documentos |
 | `SORT_CATEGORIES` | `meme,screenshot,trash,document` | Categorías a clasificar en álbumes |
 | `ARCHIVE_DETECTED` | `false` | Archivar meme/screenshot/trash |
@@ -75,6 +76,17 @@ Con `HEALTH_ADDR=:8080` (el `docker-compose.yml` publica `8089:8080`) el servici
 - `GET /metrics` → formato Prometheus: `sorter_last_scan_timestamp_seconds`, `sorter_assets_classified_total`, `sorter_assets_failed_total`, `sorter_assets_actioned_total`, `sorter_scan_in_progress`, `sorter_dry_run`.
 
 Útil para Uptime Kuma, NetPulse o cualquier dashboard.
+
+## Instalación con binario (releases)
+
+Cada tag `v*` publica binarios para Linux/macOS/Windows (amd64 y arm64) en
+[Releases](https://github.com/varptini/immich-ai-sorter/releases) y la imagen Docker multi-arch
+en GitHub Container Registry:
+
+```sh
+docker run -d --name immich-ai-sorter --env-file .env -v sorter-data:/data \
+  -p 8089:8080 ghcr.io/varptini/immich-ai-sorter:latest
+```
 
 ## Pruebas
 

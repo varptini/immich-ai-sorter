@@ -12,6 +12,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -54,6 +55,7 @@ type Client struct {
 	cats             map[string]bool
 	http             *http.Client
 	noResponseFormat atomic.Bool
+	temperature      *float64
 }
 
 // New creates a client. baseURL must include the API version prefix (e.g. https://api.openai.com/v1).
@@ -76,12 +78,17 @@ func New(baseURL, apiKey, model string, timeout time.Duration, extra ...Category
 	sb.WriteString(promptFooter)
 	p := sb.String()
 	sum := sha256.Sum256([]byte(promptVersion + "\x00" + p))
+	zero := 0.0
 	return &Client{
 		url: strings.TrimRight(strings.TrimSpace(baseURL), "/") + "/chat/completions",
 		key: apiKey, model: model, prompt: p, promptHash: fmt.Sprintf("%x", sum[:8]), cats: cats,
-		http: &http.Client{Timeout: timeout},
+		http: &http.Client{Timeout: timeout}, temperature: &zero,
 	}
 }
+
+// SetTemperature sets the sampling temperature sent to the model. Passing nil omits the
+// field entirely (some reasoning models reject it).
+func (c *Client) SetTemperature(t *float64) { c.temperature = t }
 
 // Model returns the configured model name (used to detect model changes).
 func (c *Client) Model() string { return c.model }
@@ -128,13 +135,16 @@ func (c *Client) Classify(ctx context.Context, img []byte, mime string) (Result,
 func (c *Client) call(ctx context.Context, img []byte, mime string, responseFormat bool) (int, []byte, error) {
 	payload := map[string]any{
 		// 2048 leaves headroom for hybrid reasoning models whose thinking tokens share max_tokens.
-		"model": c.model, "temperature": 0, "max_tokens": 2048,
+		"model": c.model, "max_tokens": 2048,
 		"messages": []any{map[string]any{"role": "user", "content": []any{
 			map[string]string{"type": "text", "text": c.prompt},
 			// no "detail" key: some compatible servers reject unknown image_url fields
 			map[string]any{"type": "image_url", "image_url": map[string]string{
 				"url": "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(img)}},
 		}}},
+	}
+	if c.temperature != nil {
+		payload["temperature"] = *c.temperature
 	}
 	if responseFormat {
 		payload["response_format"] = map[string]string{"type": "json_object"}
@@ -170,8 +180,24 @@ func parse(content string) (Result, error) {
 	return parseWith(content, categories)
 }
 
+// flexFloat accepts a JSON number or a numeric string (models sometimes quote numbers).
+type flexFloat float64
+
+func (f *flexFloat) UnmarshalJSON(b []byte) error {
+	s := strings.TrimSpace(string(b))
+	if len(s) >= 2 && s[0] == '"' && s[len(s)-1] == '"' {
+		s = strings.TrimSpace(s[1 : len(s)-1])
+	}
+	v, err := strconv.ParseFloat(s, 64)
+	if err != nil {
+		return err
+	}
+	*f = flexFloat(v)
+	return nil
+}
+
 // parseWith extracts and validates the JSON verdict, tolerating ```json fences, surrounding prose,
-// or trailing JSON objects.
+// trailing JSON objects, and numeric strings for confidence.
 func parseWith(content string, allowed map[string]bool) (Result, error) {
 	var r Result
 	var parseErr error
@@ -183,7 +209,13 @@ func parseWith(content string, allowed map[string]bool) (Result, error) {
 			}
 			return Result{}, fmt.Errorf("vision: no JSON in %.200q", content)
 		}
-		if err := json.Unmarshal([]byte(obj), &r); err == nil {
+		var raw struct {
+			Category   string    `json:"category"`
+			Confidence flexFloat `json:"confidence"`
+			Reason     string    `json:"reason"`
+		}
+		if err := json.Unmarshal([]byte(obj), &raw); err == nil {
+			r = Result{Category: raw.Category, Confidence: float64(raw.Confidence), Reason: raw.Reason}
 			break
 		} else if parseErr == nil {
 			parseErr = err

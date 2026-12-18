@@ -47,8 +47,14 @@ func run() error {
 	for _, c := range cfg.CustomCategories {
 		extra = append(extra, vision.Category{ID: c.ID, Description: c.Description})
 	}
-	s := sorter.New(cfg, immich.New(cfg.ImmichURL, cfg.ImmichAPIKey),
-		vision.New(cfg.AIBaseURL, cfg.AIAPIKey, cfg.AIModel, cfg.AITimeout, extra...), st)
+	vc := vision.New(cfg.AIBaseURL, cfg.AIAPIKey, cfg.AIModel, cfg.AITimeout, extra...)
+	if cfg.OmitTemperature {
+		vc.SetTemperature(nil) // reasoning models may reject the parameter
+	} else if cfg.AITemperature != 0 {
+		t := cfg.AITemperature
+		vc.SetTemperature(&t)
+	}
+	s := sorter.New(cfg, immich.New(cfg.ImmichURL, cfg.ImmichAPIKey), vc, st)
 
 	if cfg.HealthAddr != "" {
 		srv := &http.Server{Addr: cfg.HealthAddr, Handler: health.Handler(s.Health()), ReadHeaderTimeout: 5 * time.Second}

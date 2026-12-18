@@ -179,3 +179,43 @@ func TestCustomCategoriesAndFingerprint(t *testing.T) {
 		t.Fatal("prompt hash must be deterministic")
 	}
 }
+
+func TestConfidenceStringAndTemperature(t *testing.T) {
+	r, err := parse(`{"category":"meme","confidence":"0.87","reason":"x"}`)
+	if err != nil || r.Confidence != 0.87 {
+		t.Fatalf("numeric string confidence should parse: r=%+v err=%v", r, err)
+	}
+	if _, err := parse(`{"category":"meme","confidence":"abc","reason":"x"}`); err == nil {
+		t.Fatal("non-numeric string confidence should fail")
+	}
+
+	var got map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		got = nil
+		_ = json.NewDecoder(req.Body).Decode(&got)
+		_, _ = w.Write([]byte(`{"choices":[{"finish_reason":"stop","message":{"content":"{\"category\":\"keep\",\"confidence\":0.9,\"reason\":\"ok\"}"}}]}`))
+	}))
+	defer srv.Close()
+	c := New(srv.URL, "", "m", time.Second)
+	if _, err := c.Classify(context.Background(), []byte("img"), "image/jpeg"); err != nil {
+		t.Fatal(err)
+	}
+	if got["temperature"] != 0.0 {
+		t.Fatalf("default temperature should be 0: %v", got["temperature"])
+	}
+	c.SetTemperature(nil)
+	if _, err := c.Classify(context.Background(), []byte("img"), "image/jpeg"); err != nil {
+		t.Fatal(err)
+	}
+	if _, present := got["temperature"]; present {
+		t.Fatalf("nil temperature should be omitted: %v", got["temperature"])
+	}
+	custom := 0.2
+	c.SetTemperature(&custom)
+	if _, err := c.Classify(context.Background(), []byte("img"), "image/jpeg"); err != nil {
+		t.Fatal(err)
+	}
+	if got["temperature"] != 0.2 {
+		t.Fatalf("custom temperature not sent: %v", got["temperature"])
+	}
+}

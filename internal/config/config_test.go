@@ -97,6 +97,8 @@ func TestInvalid(t *testing.T) {
 		{"ARCHIVE_DETECTED", "maybe"},
 		{"SCAN_FULL_ON_START", "nope"},
 		{"DRY_RUN", "2"},
+		{"AI_TEMPERATURE", "abc"},
+		{"AI_TEMPERATURE", "NaN"},
 	}
 	for _, tc := range cases {
 		if _, err := Load(env(with(map[string]string{tc.k: tc.v}))); err == nil {
@@ -148,5 +150,16 @@ func TestNewOptions(t *testing.T) {
 		if _, err := Load(env(with(bad))); err == nil {
 			t.Errorf("%v should fail validation", bad)
 		}
+	}
+}
+
+func TestAITemperature(t *testing.T) {
+	c, err := Load(env(with(map[string]string{"AI_TEMPERATURE": "0.2"})))
+	if err != nil || c.AITemperature != 0.2 || c.OmitTemperature {
+		t.Fatalf("bad temperature: %+v err=%v", c, err)
+	}
+	c, err = Load(env(with(map[string]string{"AI_TEMPERATURE": "off"})))
+	if err != nil || !c.OmitTemperature {
+		t.Fatalf("AI_TEMPERATURE=off should omit: %+v err=%v", c, err)
 	}
 }
