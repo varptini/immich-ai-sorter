@@ -97,6 +97,7 @@ func TestInvalid(t *testing.T) {
 		{"ARCHIVE_DETECTED", "maybe"},
 		{"SCAN_FULL_ON_START", "nope"},
 		{"DRY_RUN", "2"},
+		{"MAX_ASSETS", "-1"},
 		{"AI_TEMPERATURE", "abc"},
 		{"AI_TEMPERATURE", "NaN"},
 	}

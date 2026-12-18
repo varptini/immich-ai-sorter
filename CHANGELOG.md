@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **`MAX_ASSETS`**: tope aproximado de assets por escaneo para pruebas seguras con `DRY_RUN=true`; un escaneo parcial nunca avanza el checkpoint ni marca el full scan como completo.
+
 ## 0.2.1
 
 - **`AI_TEMPERATURE`**: temperatura configurable (`0` por defecto); `off` omite el campo del payload para modelos razonadores que lo rechazan.

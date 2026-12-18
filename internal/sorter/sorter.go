@@ -165,6 +165,15 @@ func (s *Sorter) Scan(ctx context.Context, forceFull bool) (err error) {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		if s.cfg.MaxAssets > 0 && total+failed >= s.cfg.MaxAssets {
+			slog.Info("scan stopped early by MAX_ASSETS", "max", s.cfg.MaxAssets, "classified", total, "failed", failed)
+			// Partial scan: never advance the checkpoint or mark the full scan complete.
+			if s.cfg.DryRun {
+				return nil
+			}
+			slog.Warn("partial scan (MAX_ASSETS): checkpoint not advanced")
+			return nil
+		}
 		if next == "" || len(items) == 0 {
 			break
 		}

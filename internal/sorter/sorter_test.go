@@ -432,3 +432,20 @@ func TestDryRunReport(t *testing.T) {
 		t.Fatalf("missing meme row:\n%s", out)
 	}
 }
+
+func TestMaxAssetsStopsPartial(t *testing.T) {
+	s, f, _, st := setup(t, false)
+	s.cfg.MaxAssets = 2
+	if err := s.Scan(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.afters) != 1 {
+		t.Fatalf("expected scan to stop after first page, searches=%d", len(f.afters))
+	}
+	if st.Meta(metaFullScan) == "true" {
+		t.Fatal("partial scan must not mark full scan completed")
+	}
+	if got := s.Health().Snapshot().LastScanClassified; got != 2 {
+		t.Fatalf("classified=%d, want 2", got)
+	}
+}

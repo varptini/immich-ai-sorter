@@ -34,6 +34,7 @@ type Config struct {
 	ConfidenceByCategory    map[string]float64
 	ImageSize               string
 	Workers, PageSize       int
+	MaxAssets               int
 	ScanInterval            time.Duration
 	FullOnStart, DryRun     bool
 	ReclassifyOnModelChange bool
@@ -109,6 +110,7 @@ func Load(getenv func(string) string) (Config, error) {
 		ImageSize:               str("IMMICH_IMAGE_SIZE", "preview"),
 		Workers:                 integer("WORKERS", "3"),
 		PageSize:                integer("PAGE_SIZE", "250"),
+		MaxAssets:               integer("MAX_ASSETS", "0"),
 		ScanInterval:            dur("SCAN_INTERVAL", "15m"),
 		FullOnStart:             boolean("SCAN_FULL_ON_START", "true"),
 		DryRun:                  boolean("DRY_RUN", "false"),
@@ -234,6 +236,9 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 	if c.PageSize < 1 || c.PageSize > 1000 {
 		errs = append(errs, errors.New("PAGE_SIZE must be in 1..1000"))
+	}
+	if c.MaxAssets < 0 {
+		errs = append(errs, errors.New("MAX_ASSETS must be >= 0"))
 	}
 	if c.ScanInterval < 0 {
 		errs = append(errs, errors.New("SCAN_INTERVAL must be >= 0"))
