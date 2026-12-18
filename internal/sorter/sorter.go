@@ -134,6 +134,7 @@ func (s *Sorter) Scan(ctx context.Context, forceFull bool) (err error) {
 	limit := s.cfg.MaxAssets
 	if s.cfg.MaxAssetsPerDay > 0 && !s.cfg.DryRun {
 		dailyUsed = s.st.DailyCount(date)
+		s.health.SetDaily(dailyUsed, s.cfg.MaxAssetsPerDay)
 		if dailyUsed >= s.cfg.MaxAssetsPerDay {
 			slog.Info("daily asset limit reached, skipping scan", "used", dailyUsed, "limit", s.cfg.MaxAssetsPerDay, "date", date)
 			return nil
@@ -142,7 +143,6 @@ func (s *Sorter) Scan(ctx context.Context, forceFull bool) (err error) {
 		if limit == 0 || rem < limit {
 			limit = rem
 		}
-		s.health.SetDaily(dailyUsed, s.cfg.MaxAssetsPerDay)
 	}
 	var after time.Time
 	incremental := !forceFull && !s.cfg.DryRun && s.st.Meta(metaFullScan) == "true"

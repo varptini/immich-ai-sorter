@@ -3,6 +3,7 @@ package vision
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -269,5 +270,42 @@ func TestProviderChainAllFail(t *testing.T) {
 	}
 	if c.Model() != "m" {
 		t.Fatalf("Model() should report the primary model, got %q", c.Model())
+	}
+}
+
+func TestPerAssetErrorsDoNotCoolDownProvider(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":{"message":"Download multimodal file timed out"}}`))
+	}))
+	defer srv.Close()
+	c := NewChain([]Provider{{Name: "alibaba", BaseURL: srv.URL, Model: "m"}}, time.Second)
+	for range 3 {
+		if _, err := c.Classify(context.Background(), []byte("img"), "image/jpeg"); err == nil {
+			t.Fatal("expected error")
+		}
+	}
+	if calls.Load() != 3 {
+		t.Fatalf("400 must NOT put the provider on cooldown: calls=%d, want 3", calls.Load())
+	}
+}
+
+func TestCooldownDurationByErrorKind(t *testing.T) {
+	if d := cooldownFor(&StatusError{Status: 400}); d != 0 {
+		t.Fatalf("400 cooldown = %v, want 0", d)
+	}
+	if d := cooldownFor(&StatusError{Status: 429}); d != providerCooldown {
+		t.Fatalf("429 cooldown = %v, want %v", d, providerCooldown)
+	}
+	if d := cooldownFor(&StatusError{Status: 503}); d != time.Minute {
+		t.Fatalf("503 cooldown = %v, want 1m", d)
+	}
+	if d := cooldownFor(&TransportError{Err: context.DeadlineExceeded}); d != time.Minute {
+		t.Fatalf("timeout cooldown = %v, want 1m", d)
+	}
+	if d := cooldownFor(errors.New("bad json")); d != 0 {
+		t.Fatalf("parse error cooldown = %v, want 0", d)
 	}
 }

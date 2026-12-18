@@ -73,10 +73,53 @@ func (e *endpoint) coolingDown() bool {
 	return time.Now().Before(e.cooldownUntil)
 }
 
-func (e *endpoint) fail() {
+func (e *endpoint) fail(d time.Duration) {
+	if d <= 0 {
+		return
+	}
 	e.mu.Lock()
-	e.cooldownUntil = time.Now().Add(providerCooldown)
+	e.cooldownUntil = time.Now().Add(d)
 	e.mu.Unlock()
+}
+
+// StatusError is an HTTP error response from a provider.
+type StatusError struct {
+	Status int
+	Body   string
+}
+
+func (e *StatusError) Error() string {
+	return fmt.Sprintf("vision status %d: %.200s", e.Status, e.Body)
+}
+
+// TransportError is a network/transport failure talking to a provider.
+type TransportError struct{ Err error }
+
+func (e *TransportError) Error() string { return "vision request: " + e.Err.Error() }
+func (e *TransportError) Unwrap() error { return e.Err }
+
+// cooldownFor decides how long a failed provider should be skipped. Per-asset errors
+// (e.g. 400 invalid image) do NOT cool down the provider.
+func cooldownFor(err error) time.Duration {
+	var se *StatusError
+	if errors.As(err, &se) {
+		switch {
+		case se.Status == 400 || se.Status == 404 || se.Status == 409 || se.Status == 422:
+			return 0 // per-request problem: keep using the provider for other assets
+		case se.Status == 401 || se.Status == 402 || se.Status == 403 || se.Status == 429:
+			return providerCooldown // auth/quota: long cooldown
+		default:
+			return time.Minute // 5xx and others
+		}
+	}
+	var te *TransportError
+	if errors.As(err, &te) {
+		if errors.Is(te.Err, context.Canceled) {
+			return 0
+		}
+		return time.Minute
+	}
+	return 0 // invalid response content etc.: do not take the provider down
 }
 
 // Client calls <baseURL>/chat/completions, trying providers in priority order.
@@ -165,7 +208,7 @@ func (c *Client) Classify(ctx context.Context, img []byte, mime string) (Result,
 		if err == nil {
 			return res, nil
 		}
-		ep.fail()
+		ep.fail(cooldownFor(err))
 		errs = append(errs, fmt.Errorf("%s (%s): %w", ep.name, ep.model, err))
 		slog.Warn("vision provider failed, trying next", "provider", ep.name, "model", ep.model, "err", err)
 		if ctx.Err() != nil {
@@ -191,7 +234,7 @@ func (c *Client) classifyWith(ctx context.Context, ep *endpoint, img []byte, mim
 		}
 	}
 	if status/100 != 2 {
-		return Result{}, fmt.Errorf("vision status %d: %.200s", status, raw)
+		return Result{}, &StatusError{Status: status, Body: string(raw)}
 	}
 	var out struct {
 		Choices []struct {
@@ -245,7 +288,7 @@ func (c *Client) call(ctx context.Context, ep *endpoint, img []byte, mime string
 		return req, nil
 	})
 	if err != nil {
-		return 0, nil, fmt.Errorf("vision request: %w", err)
+		return 0, nil, &TransportError{Err: err}
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
