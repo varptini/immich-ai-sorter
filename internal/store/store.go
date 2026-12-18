@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"strconv"
 	"time"
 
 	bolt "go.etcd.io/bbolt"
@@ -99,4 +100,42 @@ func (s *Store) Meta(key string) string {
 // SetMeta stores a metadata value.
 func (s *Store) SetMeta(key, val string) error {
 	return s.db.Update(func(tx *bolt.Tx) error { return tx.Bucket(metaBucket).Put([]byte(key), []byte(val)) })
+}
+
+const (
+	metaDailyDate  = "daily_date"
+	metaDailyCount = "daily_count"
+)
+
+// DailyCount returns how many assets were processed on date (YYYY-MM-DD).
+// A stored date different from date counts as zero (the counter resets daily).
+func (s *Store) DailyCount(date string) int {
+	var n int
+	s.db.View(func(tx *bolt.Tx) error {
+		b := tx.Bucket(metaBucket)
+		if string(b.Get([]byte(metaDailyDate))) != date {
+			return nil
+		}
+		n, _ = strconv.Atoi(string(b.Get([]byte(metaDailyCount))))
+		return nil
+	})
+	return n
+}
+
+// AddDailyCount adds delta assets to the daily counter for date, resetting it when the date changes.
+func (s *Store) AddDailyCount(date string, delta int) error {
+	if delta <= 0 {
+		return nil
+	}
+	return s.db.Update(func(tx *bolt.Tx) error {
+		b := tx.Bucket(metaBucket)
+		n := 0
+		if string(b.Get([]byte(metaDailyDate))) == date {
+			n, _ = strconv.Atoi(string(b.Get([]byte(metaDailyCount))))
+		}
+		if err := b.Put([]byte(metaDailyDate), []byte(date)); err != nil {
+			return err
+		}
+		return b.Put([]byte(metaDailyCount), []byte(strconv.Itoa(n+delta)))
+	})
 }

@@ -129,6 +129,20 @@ func (s *Sorter) Scan(ctx context.Context, forceFull bool) (err error) {
 	s.health.ScanStarted(s.cfg.DryRun)
 	var failed, total int
 	defer func() { s.health.ScanFinished(total, failed, err) }()
+	date := time.Now().Format("2006-01-02")
+	dailyUsed := 0
+	limit := s.cfg.MaxAssets
+	if s.cfg.MaxAssetsPerDay > 0 && !s.cfg.DryRun {
+		dailyUsed = s.st.DailyCount(date)
+		if dailyUsed >= s.cfg.MaxAssetsPerDay {
+			slog.Info("daily asset limit reached, skipping scan", "used", dailyUsed, "limit", s.cfg.MaxAssetsPerDay, "date", date)
+			return nil
+		}
+		rem := s.cfg.MaxAssetsPerDay - dailyUsed
+		if limit == 0 || rem < limit {
+			limit = rem
+		}
+	}
 	var after time.Time
 	incremental := !forceFull && !s.cfg.DryRun && s.st.Meta(metaFullScan) == "true"
 	if incremental && s.cfg.ReclassifyOnModelChange && s.st.Meta(metaModelFP) != s.fingerprint() {
@@ -153,13 +167,19 @@ func (s *Sorter) Scan(ctx context.Context, forceFull bool) (err error) {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if s.cfg.MaxAssets > 0 && total+failed >= s.cfg.MaxAssets {
-			slog.Info("scan stopped early by MAX_ASSETS", "max", s.cfg.MaxAssets, "classified", total, "failed", failed)
+		if !s.cfg.DryRun && s.cfg.MaxAssetsPerDay > 0 && f+n > 0 {
+			if err := s.st.AddDailyCount(date, f+n); err != nil {
+				slog.Warn("daily counter update failed", "err", err)
+			}
+		}
+		if limit > 0 && total+failed >= limit {
+			slog.Info("scan stopped early by limit", "limit", limit, "max_assets", s.cfg.MaxAssets,
+				"max_assets_per_day", s.cfg.MaxAssetsPerDay, "daily_used", dailyUsed, "classified", total, "failed", failed)
 			// Partial scan: never advance the checkpoint or mark the full scan complete.
 			if s.cfg.DryRun {
 				return nil
 			}
-			slog.Warn("partial scan (MAX_ASSETS): checkpoint not advanced")
+			slog.Warn("partial scan (limit reached): checkpoint not advanced")
 			return nil
 		}
 		if next == "" || len(items) == 0 {

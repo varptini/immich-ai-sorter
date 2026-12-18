@@ -461,3 +461,41 @@ func TestAlbumNameOverrides(t *testing.T) {
 		t.Fatalf("expected existing album names to be used: %v", f.albums)
 	}
 }
+
+func TestDailyLimitAndReset(t *testing.T) {
+	s, f, _, st := setup(t, false)
+	s.cfg.MaxAssetsPerDay = 2
+	date := time.Now().Format("2006-01-02")
+	if err := s.Scan(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+	if got := st.DailyCount(date); got != 2 {
+		t.Fatalf("daily count = %d, want 2", got)
+	}
+	if len(f.afters) != 1 {
+		t.Fatalf("searches=%d, want 1", len(f.afters))
+	}
+	// Same day: limit already reached, scan is skipped without searching.
+	if err := s.Scan(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.afters) != 1 {
+		t.Fatalf("daily limit should skip scan, searches=%d", len(f.afters))
+	}
+	// Simulate a new day: an old stored date resets the counter to zero.
+	if err := st.SetMeta("daily_date", "2000-01-01"); err != nil {
+		t.Fatal(err)
+	}
+	if st.DailyCount(date) != 0 {
+		t.Fatalf("old date should reset the counter, got %d", st.DailyCount(date))
+	}
+	if err := s.Scan(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.afters) < 2 {
+		t.Fatalf("new day should scan again, searches=%d", len(f.afters))
+	}
+	if st.DailyCount(date) == 0 {
+		t.Fatal("daily counter should be updated again after reset")
+	}
+}

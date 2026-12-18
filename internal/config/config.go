@@ -45,6 +45,7 @@ type Config struct {
 	ImageSize               string
 	Workers, PageSize       int
 	MaxAssets               int
+	MaxAssetsPerDay         int
 	ScanInterval            time.Duration
 	FullOnStart, DryRun     bool
 	ReclassifyOnModelChange bool
@@ -139,6 +140,7 @@ func Load(getenv func(string) string) (Config, error) {
 		Workers:                 integer("WORKERS", "3"),
 		PageSize:                integer("PAGE_SIZE", "250"),
 		MaxAssets:               integer("MAX_ASSETS", "0"),
+		MaxAssetsPerDay:         integer("MAX_ASSETS_PER_DAY", "0"),
 		ScanInterval:            dur("SCAN_INTERVAL", "15m"),
 		FullOnStart:             boolean("SCAN_FULL_ON_START", "true"),
 		DryRun:                  boolean("DRY_RUN", "false"),
@@ -320,6 +322,9 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 	if c.MaxAssets < 0 {
 		errs = append(errs, errors.New("MAX_ASSETS must be >= 0"))
+	}
+	if c.MaxAssetsPerDay < 0 {
+		errs = append(errs, errors.New("MAX_ASSETS_PER_DAY must be >= 0"))
 	}
 	if c.ScanInterval < 0 {
 		errs = append(errs, errors.New("SCAN_INTERVAL must be >= 0"))

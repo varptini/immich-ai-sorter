@@ -98,6 +98,7 @@ func TestInvalid(t *testing.T) {
 		{"SCAN_FULL_ON_START", "nope"},
 		{"DRY_RUN", "2"},
 		{"MAX_ASSETS", "-1"},
+		{"MAX_ASSETS_PER_DAY", "-5"},
 		{"AI_TEMPERATURE", "abc"},
 		{"AI_TEMPERATURE", "NaN"},
 	}

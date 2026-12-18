@@ -51,6 +51,7 @@ Cuando las clasificaciones del log sean correctas, pon `DRY_RUN=false` y reinici
 | `WORKERS` | `3` | Concurrencia |
 | `PAGE_SIZE` | `250` | 1..1000 |
 | `MAX_ASSETS` | `0` | Tope aproximado de assets por escaneo (0 = sin límite). Un escaneo parcial no avanza el checkpoint |
+| `MAX_ASSETS_PER_DAY` | `0` | Tope diario de assets procesados (0 = sin límite). El contador se guarda en `state.db` y se reinicia cada día |
 | `SCAN_INTERVAL` | `15m` | `0` = una pasada |
 | `SCAN_FULL_ON_START` | `true` | Escaneo completo al arrancar |
 | `DRY_RUN` | `false` (`true` en `.env.example`) | Solo registrar (y escribir el CSV de `DRY_RUN_REPORT`) |
