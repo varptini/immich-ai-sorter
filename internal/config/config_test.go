@@ -164,3 +164,30 @@ func TestAITemperature(t *testing.T) {
 		t.Fatalf("AI_TEMPERATURE=off should omit: %+v err=%v", c, err)
 	}
 }
+
+func TestAlbumOverrides(t *testing.T) {
+	c, err := Load(env(with(map[string]string{
+		"ALBUM_PREFIX":      "none",
+		"CATEGORY_ALBUMS":   "screenshot=Capturas de pantalla, meme=Memes",
+		"CUSTOM_CATEGORIES": "recibo=Recibos|facturas",
+	})))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.AlbumPrefix != "" {
+		t.Fatalf("ALBUM_PREFIX=none should disable prefix, got %q", c.AlbumPrefix)
+	}
+	if c.AlbumName("screenshot") != "Capturas de pantalla" || c.AlbumName("meme") != "Memes" ||
+		c.AlbumName("document") != "Documentos" || c.AlbumName("recibo") != "Recibos" {
+		t.Fatalf("bad album names: %v", c.AlbumName("screenshot"))
+	}
+	def, err := Load(env(base))
+	if err != nil || def.AlbumPrefix != "IA - " || def.AlbumName("meme") != "Memes" {
+		t.Fatalf("defaults broken: prefix=%q name=%q err=%v", def.AlbumPrefix, def.AlbumName("meme"), err)
+	}
+	for _, bad := range []string{"keep=Keep", "unknown=Algo", "meme=", "sinigual"} {
+		if _, err := Load(env(with(map[string]string{"CATEGORY_ALBUMS": bad}))); err == nil {
+			t.Errorf("CATEGORY_ALBUMS=%q should fail", bad)
+		}
+	}
+}

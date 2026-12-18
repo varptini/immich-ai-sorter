@@ -27,6 +27,7 @@ type Config struct {
 	AITemperature           float64
 	OmitTemperature         bool
 	AlbumPrefix             string
+	CategoryAlbums          map[string]string
 	SortCategories          []string
 	CustomCategories        []Category
 	ArchiveDetected         bool
@@ -47,9 +48,27 @@ var (
 	// sortable contains the built-in categories that can be filed into albums.
 	sortable = map[string]bool{"meme": true, "screenshot": true, "trash": true, "document": true}
 	// builtinAll also includes "keep", which the model may answer but is never sorted.
-	builtinAll = map[string]bool{"keep": true, "meme": true, "screenshot": true, "trash": true, "document": true}
-	categoryID = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
+	builtinAll    = map[string]bool{"keep": true, "meme": true, "screenshot": true, "trash": true, "document": true}
+	builtinAlbums = map[string]string{"meme": "Memes", "screenshot": "Capturas", "trash": "Basura", "document": "Documentos"}
+	categoryID    = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 )
+
+// AlbumName returns the album name (without ALBUM_PREFIX) for a category.
+// CATEGORY_ALBUMS overrides win over the built-in names and custom categories.
+func (c Config) AlbumName(category string) string {
+	if v, ok := c.CategoryAlbums[category]; ok && v != "" {
+		return v
+	}
+	if name, ok := builtinAlbums[category]; ok {
+		return name
+	}
+	for _, cc := range c.CustomCategories {
+		if cc.ID == category {
+			return cc.Album
+		}
+	}
+	return ""
+}
 
 // ThresholdFor returns the confidence threshold for a category (per-category override or global).
 func (c Config) ThresholdFor(category string) float64 {
@@ -122,6 +141,10 @@ func Load(getenv func(string) string) (Config, error) {
 	if c.HealthAddr == "-" || strings.EqualFold(c.HealthAddr, "off") {
 		c.HealthAddr = ""
 	}
+	// ALBUM_PREFIX=none disables the prefix entirely (use existing album names as-is).
+	if strings.EqualFold(strings.TrimSpace(c.AlbumPrefix), "none") {
+		c.AlbumPrefix = ""
+	}
 	parse("CONFIDENCE_THRESHOLD", "0.85", func(s string) (err error) {
 		c.ConfidenceThreshold, err = strconv.ParseFloat(s, 64)
 		// NaN comparisons evaluate false, so NaN/Inf must be rejected explicitly.
@@ -186,6 +209,33 @@ func Load(getenv func(string) string) (Config, error) {
 		}
 		seenCats[cat] = true
 		c.SortCategories = append(c.SortCategories, cat)
+	}
+
+	// CATEGORY_ALBUMS="screenshot=Capturas de pantalla,meme=Memes" overrides built-in album names.
+	if raw := strings.TrimSpace(getenv("CATEGORY_ALBUMS")); raw != "" {
+		c.CategoryAlbums = map[string]string{}
+		for _, pair := range strings.Split(raw, ",") {
+			pair = strings.TrimSpace(pair)
+			if pair == "" {
+				continue
+			}
+			cat, album, ok := strings.Cut(pair, "=")
+			cat, album = strings.ToLower(strings.TrimSpace(cat)), strings.TrimSpace(album)
+			known := sortable[cat]
+			if !known {
+				for _, cc := range c.CustomCategories {
+					if cc.ID == cat {
+						known = true
+						break
+					}
+				}
+			}
+			if !ok || !known || album == "" {
+				errs = append(errs, fmt.Errorf("CATEGORY_ALBUMS: %q must be category=Album for a sortable category", pair))
+				continue
+			}
+			c.CategoryAlbums[cat] = album
+		}
 	}
 
 	// CONFIDENCE_CATEGORIES="trash=0.95,screenshot=0.7" overrides CONFIDENCE_THRESHOLD per category.

@@ -41,7 +41,8 @@ Cuando las clasificaciones del log sean correctas, pon `DRY_RUN=false` y reinici
 | `AI_API_KEY` | vacío | Se omite la cabecera si está vacío (Ollama) |
 | `AI_TIMEOUT` | `45s` | Timeout por petición de IA |
 | `AI_TEMPERATURE` | `0` | Temperatura de muestreo; `off` omite el campo (modelos razonadores) |
-| `ALBUM_PREFIX` | `IA - ` | Álbumes: Memes, Capturas, Basura, Documentos |
+| `ALBUM_PREFIX` | `IA - ` | Álbumes: Memes, Capturas, Basura, Documentos. `none` = sin prefijo |
+| `CATEGORY_ALBUMS` | — | Nombres de álbum por categoría, p. ej. `screenshot=Capturas de pantalla,meme=Memes` |
 | `SORT_CATEGORIES` | `meme,screenshot,trash,document` | Categorías a clasificar en álbumes |
 | `ARCHIVE_DETECTED` | `false` | Archivar meme/screenshot/trash |
 | `CONFIDENCE_THRESHOLD` | `0.85` | Umbral 0..1 |

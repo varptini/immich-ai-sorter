@@ -30,8 +30,6 @@ const (
 	maxDryRunSeen = 100_000
 )
 
-var albumNames = map[string]string{"meme": "Memes", "screenshot": "Capturas", "trash": "Basura", "document": "Documentos"}
-
 // fingerprinter is implemented by classifiers that can identify their model and prompt.
 type fingerprinter interface {
 	Model() string
@@ -84,17 +82,7 @@ func (s *Sorter) Health() *health.Tracker { return s.health }
 
 func (s *Sorter) fingerprint() string { return s.model + "\x00" + s.promptHash }
 
-func (s *Sorter) albumName(cat string) string {
-	if name, ok := albumNames[cat]; ok {
-		return name
-	}
-	for _, cc := range s.cfg.CustomCategories {
-		if cc.ID == cat {
-			return cc.Album
-		}
-	}
-	return ""
-}
+func (s *Sorter) albumName(cat string) string { return s.cfg.AlbumName(cat) }
 
 // Run does an initial scan and then, if ScanInterval > 0, keeps scanning until ctx is cancelled.
 func (s *Sorter) Run(ctx context.Context) error {

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **`CATEGORY_ALBUMS`** (`categoria=Album,...`): nombres de álbum por categoría para reutilizar álbumes existentes; `ALBUM_PREFIX=none` desactiva el prefijo.
 - **`MAX_ASSETS`**: tope aproximado de assets por escaneo para pruebas seguras con `DRY_RUN=true`; un escaneo parcial nunca avanza el checkpoint ni marca el full scan como completo.
 
 ## 0.2.1

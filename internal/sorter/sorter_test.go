@@ -449,3 +449,15 @@ func TestMaxAssetsStopsPartial(t *testing.T) {
 		t.Fatalf("classified=%d, want 2", got)
 	}
 }
+
+func TestAlbumNameOverrides(t *testing.T) {
+	s, f, _, _ := setup(t, false)
+	s.cfg.AlbumPrefix = ""
+	s.cfg.CategoryAlbums = map[string]string{"screenshot": "Capturas de pantalla"}
+	if err := s.Scan(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.albums["Capturas de pantalla"]) != 1 || len(f.albums["Memes"]) != 1 {
+		t.Fatalf("expected existing album names to be used: %v", f.albums)
+	}
+}
